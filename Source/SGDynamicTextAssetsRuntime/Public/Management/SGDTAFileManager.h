@@ -547,8 +547,8 @@ public:
      *
      * Runtime delegate: fires in ALL build configs, independent of source-control state
      * (it is never gated by WITH_EDITOR or SOURCE_CONTROL_BRIDGE). Subscribers such as the
-     * SCC status cache (owned by a later epic) use it to invalidate path-keyed state. The
-     * cache itself is not referenced here; this class only publishes the signal.
+     * SCC status cache use it to invalidate path-keyed state. This class only publishes
+     * the signal.
      */
     static FOnDTAFileChanged ON_FILE_CHANGED;
 

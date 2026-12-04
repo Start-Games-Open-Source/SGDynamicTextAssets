@@ -36,11 +36,9 @@
  *   2. Every successful mutation broadcasts ON_FILE_CHANGED with the correct kind,
  *      independent of source-control state.
  *
- * "No provider" is modeled at the contract boundary the epic actually guarantees: a
- * counting fake bridge installed on the public SOURCE_CONTROL_BRIDGE pointer proves the
- * exact bridge call count (zero on opt-out paths). This is deterministic and needs no
- * ISourceControlModule state. Provider-side outcomes (real mark-for-add/delete/checkout
- * against a live server) stay manual and are out of scope here.
+ * A counting fake installed on SOURCE_CONTROL_BRIDGE verifies that opting out makes
+ * no bridge calls, without relying on ISourceControlModule state. Real provider
+ * operations (mark for add, delete, checkout) are tested manually.
  *
  * All tests run in the editor automation context and clean up their own temp files.
  */
@@ -853,7 +851,7 @@ bool FSGDTASCC_Suite_LeavesNoResidue::RunTest(const FString& Parameters)
 
 #if PLATFORM_WINDOWS
 /**
- * Source-delete failure suite (STORY-127).
+ * Source-delete failure suite.
  *
  * A rename or convert whose source cannot be deleted must fail as a whole: it returns false,
  * leaves the source byte-identical, leaves no file at the destination, makes no bridge call

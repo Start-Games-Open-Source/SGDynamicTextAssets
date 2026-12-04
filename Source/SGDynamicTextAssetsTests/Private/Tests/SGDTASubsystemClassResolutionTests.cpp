@@ -68,7 +68,7 @@ namespace SGDTASubsystemClassResolutionTests
 	FString MakeFileContents(const FString& TypeValue, const FSGDynamicTextAssetId& Id)
 	{
 		return FString::Printf(
-			TEXT("{\"sgFileInformation\":{\"type\":\"%s\",\"version\":\"1.0.0\",\"id\":\"%s\",\"userfacingid\":\"STORY032_Test\",\"fileFormatVersion\":\"2.0.0\"},\"data\":{}}"),
+			TEXT("{\"sgFileInformation\":{\"type\":\"%s\",\"version\":\"1.0.0\",\"id\":\"%s\",\"userfacingid\":\"ClassResolution_Test\",\"fileFormatVersion\":\"2.0.0\"},\"data\":{}}"),
 			*TypeValue,
 			*Id.ToString());
 	}
@@ -305,13 +305,13 @@ bool FSubsystemClassResolution_BatchLoad_SkipsUnresolvedClasses::RunTest(const F
 
 	const FString validFilePath = FPaths::Combine(
 		scopedFiles.RootPath,
-		TEXT("STORY032_ClassResolution_") + testRunId + TEXT("_Valid.dta.json"));
+		TEXT("ClassResolution_") + testRunId + TEXT("_Valid.dta.json"));
 	const FString outsideHierarchyFilePath = FPaths::Combine(
 		scopedFiles.RootPath,
-		TEXT("STORY032_ClassResolution_") + testRunId + TEXT("_OutsideHierarchy.dta.json"));
+		TEXT("ClassResolution_") + testRunId + TEXT("_OutsideHierarchy.dta.json"));
 	const FString unresolvedTypeIdFilePath = FPaths::Combine(
 		scopedFiles.RootPath,
-		TEXT("STORY032_ClassResolution_") + testRunId + TEXT("_UnresolvedTypeId.dta.json"));
+		TEXT("ClassResolution_") + testRunId + TEXT("_UnresolvedTypeId.dta.json"));
 
 	TArray<FString> existingFilePaths;
 	FSGDynamicTextAssetFileManager::FindAllFilesForClass(expectedClass, existingFilePaths, false);

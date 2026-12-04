@@ -44,7 +44,7 @@ namespace
                 return false;
             }
 
-            const FString uniqueName = TEXT("STORY042_AsyncLoad_") + FGuid::NewGuid().ToString(EGuidFormats::Digits);
+            const FString uniqueName = TEXT("AsyncLoad_") + FGuid::NewGuid().ToString(EGuidFormats::Digits);
             Directory = FPaths::Combine(rootPath, uniqueName);
             if (fileManager.DirectoryExists(*Directory) || fileManager.FileExists(*Directory))
             {
