@@ -66,19 +66,20 @@ Thank you for your interest in contributing to the SGDynamicTextAssets plugin! T
 
 ## Module Architecture
 
-The plugin has two modules. Understanding which module your change belongs in is important:
+Choose the module based on where the code runs:
 
 | Module | Load Phase | Ships In | Purpose |
 |--------|-----------|----------|---------|
 | **SGDynamicTextAssetsRuntime** | PreDefault | Packaged builds | Core types, serializers, subsystem, file management, server interface, Blueprint statics |
-| **SGDynamicTextAssetsEditor** | Default | Editor only | Browser UI, editor UI, reference viewer, property customizations, cook pipeline, commandlets, tests |
+| **SGDynamicTextAssetsEditor** | Default | Editor only | Browser UI, editor UI, reference viewer, property customizations, cook pipeline, commandlets |
+| **SGDynamicTextAssetsTests** | Default | Editor only | Automation tests and their fixtures |
 
 **Rules of thumb:**
 
 - If it needs to exist at runtime in a packaged game, it goes in **Runtime**.
 - If it's UI, tooling, or only needed during development, it goes in **Editor**.
 - **Editor** depends on **Runtime**, never the other way around.
-- Tests go in `SGDynamicTextAssetsEditor/Private/Tests/`.
+- Tests and fixture types go in `SGDynamicTextAssetsTests/Private/Tests/`. This module consumes the public Runtime and Editor APIs; neither production module depends on it.
 
 See the [File Structure](Documentation/Reference/FileStructure.md) reference for the complete directory layout.
 
@@ -215,7 +216,7 @@ Create a branch from `main` using one of these prefixes:
 
 ## Testing
 
-The plugin includes 19 unit tests built on Unreal's Automation Framework. All tests are in `Source/SGDynamicTextAssetsEditor/Private/Tests/`.
+The plugin's Unreal Automation Framework suite lives in `Source/SGDynamicTextAssetsTests/Private/Tests/`.
 
 ### Running Tests
 

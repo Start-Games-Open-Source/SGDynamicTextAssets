@@ -191,21 +191,73 @@ Dynamic text assets are intended to be read-only at runtime. The subsystem loads
 
 ## Class Registration
 
-Dynamic text asset classes must be registered with `USGDynamicTextAssetRegistry` to appear in the editor browser. Registration is typically done in your module's `StartupModule()`. See [Registry](../Runtime/Registry.md) for details.
+A class must be known to `USGDynamicTextAssetRegistry` to appear in the editor browser. **Subclasses of `USGDynamicTextAsset` never need registration:** the registry registers `USGDynamicTextAsset` in its own `Initialize`, and every class that extends it (such as `UWeaponData`, or `USwordData : public UWeaponData`) is discovered automatically via Unreal's reflection system.
+
+Only an **independent root** needs registration: a `UObject` that implements `ISGDynamicTextAssetProvider` directly instead of extending `USGDynamicTextAsset`. Register it from a `UEngineSubsystem`, not from `StartupModule()`. See [Registry](../Runtime/Registry.md#registering-classes) for details.
 
 ### Registration Example
 
+`UQuestData` here is an independent root (`UQuestData : public UObject, public ISGDynamicTextAssetProvider`).
+
 ```cpp
-void FMyGameModule::StartupModule()
+// MyGameDTARegistration.h
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Subsystems/EngineSubsystem.h"
+#include "MyGameDTARegistration.generated.h"
+
+/** Registers this module's independent dynamic text asset roots once the registry exists. */
+UCLASS()
+class UMyGameDTARegistration : public UEngineSubsystem
 {
-    // Register root dynamic text asset classes. Child classes are discovered automatically.
-    USGDynamicTextAssetRegistry::GetChecked().RegisterDynamicTextAssetClass(UWeaponData::StaticClass());
-    USGDynamicTextAssetRegistry::GetChecked().RegisterDynamicTextAssetClass(UQuestData::StaticClass());
+    GENERATED_BODY()
+public:
+
+    // USubsystem overrides
+    virtual void Initialize(FSubsystemCollectionBase& Collection) override;
+    virtual void Deinitialize() override;
+    // ~USubsystem overrides
+};
+```
+
+```cpp
+// MyGameDTARegistration.cpp
+#include "MyGameDTARegistration.h"
+
+#include "Management/SGDynamicTextAssetRegistry.h"
+#include "QuestData.h"
+
+void UMyGameDTARegistration::Initialize(FSubsystemCollectionBase& Collection)
+{
+    Super::Initialize(Collection);
+
+    // Makes sure the registry has finished its own Initialize before this runs
+    if (USGDynamicTextAssetRegistry* registry = Collection.InitializeDependency<USGDynamicTextAssetRegistry>())
+    {
+        registry->RegisterDynamicTextAssetClass(UQuestData::StaticClass());
+
+#if WITH_EDITOR
+        // Temporary: registration does not sync type manifests yet, so assign type IDs now
+        registry->SyncManifests();
+#endif
+    }
+}
+
+void UMyGameDTARegistration::Deinitialize()
+{
+    // Null-checked Get() instead of GetChecked() so teardown never asserts
+    if (USGDynamicTextAssetRegistry* registry = USGDynamicTextAssetRegistry::Get())
+    {
+        registry->UnregisterDynamicTextAssetClass(UQuestData::StaticClass());
+    }
+
+    Super::Deinitialize();
 }
 ```
 
-> **Note:** Only registered root dynamic text asset classes (direct children of `USGDynamicTextAsset`). 
-> Subclasses like `USwordData : public UWeaponData` are discovered automatically via Unreal's reflection system.
+> **Why not `StartupModule()`?** Modules in the `PreDefault`, `Default` and `PostDefault` loading phases start before `GEngine` exists, and the registry is an engine subsystem created later in `UEngine::Init`, so `GetChecked()` would assert and crash on launch.
+> The editor-only `SyncManifests()` call is a temporary workaround that gives the new root its type IDs, because registration does not sync type manifests yet.
 
 ### Browser Exclusion Specifiers
 

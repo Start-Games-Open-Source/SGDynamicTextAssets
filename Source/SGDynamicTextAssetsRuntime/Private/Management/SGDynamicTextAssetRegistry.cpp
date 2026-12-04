@@ -14,6 +14,7 @@
 #include "HAL/PlatformFileManager.h"
 #include "Management/SGDTAFileManager.h"
 #include "Management/SGDTATypeManifest.h"
+#include "Management/SGDynamicTextAssetFileInfo.h"
 #include "Misc/Paths.h"
 #include "SGDynamicTextAssetLogs.h"
 #include "Core/SGDTAClassId.h"
@@ -28,8 +29,11 @@ USGDynamicTextAssetRegistry* USGDynamicTextAssetRegistry::Get()
 {
     if (!GEngine)
     {
-        // This should never happen unless your loading/starting your modules incorrectly
-        UE_LOG(LogSGDynamicTextAssetsRuntime, Error, TEXT("USGDynamicTextAssetRegistry::Get: Engine is not valid! Double check your not doing something you shouldn't!"));
+        // Typically a StartupModule call from a PreDefault, Default or PostDefault module
+        UE_LOG(LogSGDynamicTextAssetsRuntime, Error,
+            TEXT("USGDynamicTextAssetRegistry::Get: GEngine is null, so the registry does not exist yet. "
+                "Engine subsystems are created in UEngine::Init, after StartupModule runs for PreDefault, Default and PostDefault modules. "
+                "Register classes from a UEngineSubsystem::Initialize that calls Collection.InitializeDependency<USGDynamicTextAssetRegistry>() first."));
         return nullptr;
     }
     return GEngine->GetEngineSubsystem<USGDynamicTextAssetRegistry>();
@@ -38,7 +42,10 @@ USGDynamicTextAssetRegistry* USGDynamicTextAssetRegistry::Get()
 USGDynamicTextAssetRegistry& USGDynamicTextAssetRegistry::GetChecked()
 {
     USGDynamicTextAssetRegistry* registry = Get();
-    check(registry);
+    checkf(registry,
+        TEXT("USGDynamicTextAssetRegistry::GetChecked: The registry does not exist yet. Either GEngine is null, "
+            "or UEngine::Init has not created engine subsystems yet (StartupModule is too early for PreDefault, Default and PostDefault modules). "
+            "Register classes from a UEngineSubsystem::Initialize that calls Collection.InitializeDependency<USGDynamicTextAssetRegistry>() first."));
     return *registry;
 }
 
@@ -420,6 +427,69 @@ UClass* USGDynamicTextAssetRegistry::ResolveClassForTypeId(const FSGDynamicTextA
     return GetSoftClassForTypeId(TypeId).Get();
 }
 
+UClass* USGDynamicTextAssetRegistry::ResolveClassForFileInfo(
+    const FSGDynamicTextAssetFileInfo& FileInfo,
+    const UClass* RequiredBaseClass,
+    const TArray<UClass*>& CandidateClasses) const
+{
+    if (!RequiredBaseClass)
+    {
+        return nullptr;
+    }
+
+    constexpr EClassFlags rejectedClassFlags =
+        CLASS_Abstract | CLASS_NewerVersionExists | CLASS_Deprecated;
+
+    if (FileInfo.AssetTypeId.IsValid())
+    {
+        if (UClass* typeIdClass = ResolveClassForTypeId(FileInfo.AssetTypeId))
+        {
+            if (typeIdClass->IsChildOf(RequiredBaseClass)
+                && !typeIdClass->HasAnyClassFlags(rejectedClassFlags))
+            {
+                return typeIdClass;
+            }
+
+            return nullptr;
+        }
+    }
+
+    if (FileInfo.ClassName.IsEmpty())
+    {
+        return nullptr;
+    }
+
+    UClass* matchingClass = nullptr;
+    for (UClass* candidateClass : CandidateClasses)
+    {
+        if (!candidateClass)
+        {
+            continue;
+        }
+        if (candidateClass != RequiredBaseClass && !candidateClass->IsChildOf(RequiredBaseClass))
+        {
+            continue;
+        }
+        if (candidateClass->GetName() != FileInfo.ClassName)
+        {
+            continue;
+        }
+        if (candidateClass->HasAnyClassFlags(rejectedClassFlags))
+        {
+            continue;
+        }
+
+        if (matchingClass)
+        {
+            return nullptr;
+        }
+
+        matchingClass = candidateClass;
+    }
+
+    return matchingClass;
+}
+
 const FSGDynamicTextAssetTypeManifest* USGDynamicTextAssetRegistry::GetManifestForRootClass(const UClass* RootClass) const
 {
     if (!RootClass)
@@ -494,6 +564,13 @@ void USGDynamicTextAssetRegistry::LoadCookedManifests()
 
 void USGDynamicTextAssetRegistry::SyncManifests()
 {
+    if (FSGDynamicTextAssetFileManager::ShouldUseCookedDirectory())
+    {
+        UE_LOG(LogSGDynamicTextAssetsRuntime, Warning,
+            TEXT("SyncManifests: Ignored in cooked builds. Type manifests are loaded from cooked data by LoadCookedManifests."));
+        return;
+    }
+
     TypeIdToSoftClassMap.Empty();
     ClassToTypeIdMap.Empty();
 

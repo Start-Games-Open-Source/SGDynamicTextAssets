@@ -216,7 +216,7 @@ FReply SSGDynamicTextAssetRenameDialog::OnRenameClicked()
 	FString sanitizedName = FSGDynamicTextAssetFileManager::SanitizeUserFacingId(EnteredName);
 
 	// Perform the rename
-	if (!FSGDynamicTextAssetFileManager::RenameDynamicTextAsset(SourceFilePath, sanitizedName, NewFilePath))
+	if (!USGDynamicTextAssetEditorStatics::RenameDynamicTextAsset(SourceFilePath, sanitizedName, NewFilePath))
 	{
 		if (ErrorText.IsValid())
 		{

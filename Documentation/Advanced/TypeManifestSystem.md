@@ -11,7 +11,7 @@ The type manifest system provides stable identity for dynamic text asset **class
 | **Asset ID** | `FSGDynamicTextAssetId` | Unique identity for a single dynamic text asset instance |
 | **Type ID** | `FSGDynamicTextAssetTypeId` | Unique identity for a dynamic text asset class (UClass) |
 
-Type IDs allow the file system structure and binary format to reference classes by GUID rather than by C++ name, so renaming a class does not break existing files or cooked manifests.
+A DTA can identify its class by TypeId rather than by C++ name. Manifest sync looks up the current class name, so a renamed class can receive a new TypeId. To keep existing files associated with the class, preserve the old TypeId in its manifest entry and move the source files to the folder for the new class name. The plugin does neither automatically.
 
 ## FSGDynamicTextAssetTypeId
 
@@ -87,7 +87,7 @@ struct FSGDynamicTextAssetTypeManifestEntry
 
 ### FSGDynamicTextAssetTypeManifest
 
-Each registered root class gets its own manifest, stored alongside the root's content folder. The manifest tracks the full class hierarchy beneath that root.
+Each registered root class gets its own manifest at `Content/_SGDynamicTextAssets/TypeManifests/{RootClassName}_TypeManifest.json`. The manifest tracks the full class hierarchy beneath that root.
 
 ```cpp
 class FSGDynamicTextAssetTypeManifest
@@ -156,7 +156,7 @@ bool IsDirty() const;
 
 ### SyncManifests
 
-`USGDynamicTextAssetRegistry::SyncManifests()` synchronizes manifests with the current class hierarchy:
+`USGDynamicTextAssetRegistry::SyncManifests()` synchronizes manifests with the current class hierarchy in editor builds:
 
 1. For each registered root class, loads its manifest from disk (or creates a new one)
 2. Walks all descendants via `GetDerivedClasses()` reflection
@@ -164,7 +164,9 @@ bool IsDirty() const;
 4. Saves the manifest if any changes were made
 5. Rebuilds the TypeId/Class lookup maps
 
-Manifests are stored in the `_TypeManifests/` directory within the dynamic text assets content folder.
+Source manifests are stored at `Content/_SGDynamicTextAssets/TypeManifests/{RootClassName}_TypeManifest.json`.
+
+`SyncManifests()` is editor-only. In cooked builds it logs a warning and returns without changing manifests, lookup maps, or files. Packaged builds load their pre-cooked manifests through `LoadCookedManifests()` instead.
 
 ```cpp
 // Registry API
@@ -174,7 +176,7 @@ static FString GetRootClassManifestFilePath(const UClass* RootClass);
 
 ### LoadCookedManifests
 
-In packaged builds, source manifest files are unavailable. `LoadCookedManifests()` reads pre-cooked manifests from the `Content/SGDynamicTextAssetsCooked/_Generated/_TypeManifests/` directory, resolves soft class references, and populates the TypeId/Class lookup maps.
+In packaged builds, source manifest files are unavailable. `LoadCookedManifests()` reads pre-cooked manifests from the `Content/_SGDynamicTextAssetsCooked/_Generated/_TypeManifests/` directory, resolves soft class references, and populates the TypeId/Class lookup maps.
 
 ```cpp
 void LoadCookedManifests();

@@ -8,7 +8,7 @@
 // as a safety measure by making alignment boundary 1
 #pragma pack(push, 1)
 /**
- * Header structure for the binary extender manifest file (DTA_{Key}_extenders.dta.bin).
+ * Header structure for the binary extender manifest file (DTA_{Key}_Extenders.dta.bin).
  * Fixed 32-byte header for quick validation and file info access.
  *
  * The binary extender manifest maps extender class IDs to class names and

@@ -10,7 +10,9 @@
 #include "Management/SGDTACookManifest.h"
 #include "Management/SGDTAFileManager.h"
 #include "Management/SGDynamicTextAssetRegistry.h"
+#include "Management/SGDynamicTextAssetFileInfo.h"
 #include "UObject/Package.h"
+#include "UObject/UObjectHash.h"
 #include "Core/SGDTASerializerFormat.h"
 #include "Serialization/SGDTASerializerBase.h"
 #include "Server/SGDTAServerNullInterface.h"
@@ -541,6 +543,12 @@ int32 USGDynamicTextAssetSubsystem::LoadAllDynamicTextAssetsOfClass(UClass* Dyna
     TArray<FString> filePaths;
     FSGDynamicTextAssetFileManager::FindAllFilesForClass(DynamicTextAssetClass, filePaths, bIncludeSubclasses);
 
+    TArray<UClass*> candidateClasses;
+    GetDerivedClasses(DynamicTextAssetClass, candidateClasses, true);
+    candidateClasses.Add(DynamicTextAssetClass);
+
+    USGDynamicTextAssetRegistry* registry = USGDynamicTextAssetRegistry::Get();
+
     int32 loadedCount = 0;
     for (const FString& filePath : filePaths)
     {
@@ -567,32 +575,25 @@ int32 USGDynamicTextAssetSubsystem::LoadAllDynamicTextAssetsOfClass(UClass* Dyna
             continue;
         }
 
-        // Try AssetTypeId-based resolution first (reliable in cooked builds)
-        UClass* actualClass = nullptr;
-        if (classResolveMeta.AssetTypeId.IsValid())
+        if (!registry)
         {
-            if (USGDynamicTextAssetRegistry* registry = USGDynamicTextAssetRegistry::Get())
-            {
-                actualClass = registry->ResolveClassForTypeId(classResolveMeta.AssetTypeId);
-            }
+            UE_LOG(LogSGDynamicTextAssetsRuntime, Warning,
+                TEXT("USGDynamicTextAssetSubsystem::LoadAllDynamicTextAssetsOfClass: Skipping file with unresolved or invalid class FilePath(%s) TypeId(%s) ClassName(%s)"),
+                *filePath,
+                *classResolveMeta.AssetTypeId.ToString(),
+                *classResolveMeta.ClassName);
+            continue;
         }
 
-        // Fallback to class name lookup
+        UClass* actualClass = registry->ResolveClassForFileInfo(classResolveMeta, DynamicTextAssetClass, candidateClasses);
         if (!actualClass)
         {
-            actualClass = FindObject<UClass>(nullptr, *FString::Printf(TEXT("/Script/%s.%s"),
-                *DynamicTextAssetClass->GetOuterUPackage()->GetName(), *classResolveMeta.ClassName));
-        }
-
-        if (!actualClass)
-        {
-            actualClass = FindFirstObject<UClass>(*classResolveMeta.ClassName, EFindFirstObjectOptions::EnsureIfAmbiguous);
-        }
-
-        if (!actualClass || !actualClass->IsChildOf(DynamicTextAssetClass))
-        {
-            // Fall back to using the provided class
-            actualClass = DynamicTextAssetClass;
+            UE_LOG(LogSGDynamicTextAssetsRuntime, Warning,
+                TEXT("USGDynamicTextAssetSubsystem::LoadAllDynamicTextAssetsOfClass: Skipping file with unresolved or invalid class FilePath(%s) TypeId(%s) ClassName(%s)"),
+                *filePath,
+                *classResolveMeta.AssetTypeId.ToString(),
+                *classResolveMeta.ClassName);
+            continue;
         }
 
         TScriptInterface<ISGDynamicTextAssetProvider> loaded = LoadDynamicTextAssetFromFile(filePath, actualClass);
@@ -730,6 +731,13 @@ void USGDynamicTextAssetSubsystem::LoadDynamicTextAssetAsync(const FSGDynamicTex
             USGDynamicTextAssetSubsystem* subsystem = weakThis.Get();
             if (!subsystem)
             {
+                UE_LOG(LogSGDynamicTextAssetsRuntime, Warning,
+                    TEXT("USGDynamicTextAssetSubsystem::LoadDynamicTextAssetAsync: Async load callback: subsystem no longer valid"));
+                if (OnComplete.IsBound())
+                {
+                    TScriptInterface<ISGDynamicTextAssetProvider> emptyResult;
+                    OnComplete.Execute(emptyResult, false);
+                }
                 return;
             }
 
@@ -775,6 +783,8 @@ void USGDynamicTextAssetSubsystem::LoadDynamicTextAssetAsync(const FSGDynamicTex
 
             if (!classToUse)
             {
+                // Manually decrement since we aren't calling Internal_
+                subsystem->PendingAsyncLoads.Decrement();
                 UE_LOG(LogSGDynamicTextAssetsRuntime, Error, TEXT("Could not resolve proper class to spawn for file '%s'. Ensure the type manifest contains a valid classPath."), *foundPath);
                 if (OnComplete.IsBound())
                 {

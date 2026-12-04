@@ -45,7 +45,7 @@ public:
 		uint8 bIsChecked : 1 = 0;
 	};
 
-	static TSharedRef<IPropertyTypeCustomization> MakeInstance();
+	static SGDYNAMICTEXTASSETSEDITOR_API TSharedRef<IPropertyTypeCustomization> MakeInstance();
 
 	// IPropertyTypeCustomization overrides
 	virtual void CustomizeHeader(TSharedRef<IPropertyHandle> PropertyHandle,

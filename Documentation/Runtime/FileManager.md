@@ -41,7 +41,7 @@ static FString GetDynamicTextAssetsRelativeRootPath();
 
 // Cooked Binary Files ---
 
-// Absolute: {ProjectContent}/SGDynamicTextAssetsCooked/
+// Absolute: {ProjectContent}/_SGDynamicTextAssetsCooked/
 static FString GetCookedDynamicTextAssetsRootPath();
 ```
 
@@ -77,13 +77,17 @@ The `Extension` parameter accepts any registered extension (e.g., `.dta.json`, `
 
 ## File Scanning (Runtime + Editor)
 
-These functions work in both editor and packaged builds. In cooked builds, they use the manifest and flat binary directory. In editor builds, they scan the hierarchical source directory.
+These functions work in both editor and packaged builds. In cooked builds, they use the flat binary directory, and class queries use the cook manifest. In editor builds, they scan the hierarchical source directory. Packaged class queries require the cook manifest and never fall back to scanning the source folder.
 
 ### Find Files
 
 ```cpp
 // All dynamic text asset files in the entire tree
 static void FindAllDynamicTextAssetFiles(TArray<FString>& OutFilePaths);
+
+// Cooked .dta.bin files directly under the supplied root, returned as absolute paths
+static void FindCookedBinaryFilesInDirectory(const FString& CookedRootPath,
+    TArray<FString>& OutFilePaths);
 
 // Files for a specific class (optionally including subclasses)
 static void FindAllFilesForClass(const UClass* DynamicTextAssetClass,
@@ -94,7 +98,19 @@ static bool FindFileForId(const FSGDynamicTextAssetId& Id, FString& OutFilePath,
     const UClass* SearchClass = nullptr);
 ```
 
-`FindFileForId` is O(1) in cooked builds (uses the cook manifest) and O(N) in editor (scans files).
+`FindFileForId` is O(1) in cooked builds: it builds the binary path from the ID and checks `FileExists`. In editor builds, it is O(N) and scans files.
+
+Cooked `FindAllDynamicTextAssetFiles` scans only the top level of the flat cooked root for
+`.dta.bin` files. It does not recurse into `_Generated` or any other subdirectory, so extender
+manifests and other generated metadata are not included. Editor enumeration remains a recursive
+scan of the hierarchical source directory. Passing an empty root to
+`FindCookedBinaryFilesInDirectory` logs a warning and returns no paths.
+
+In packaged builds, `FindAllFilesForClass` filters manifest entries and includes only cooked
+binaries that exist. If the manifest is unavailable while direct `.dta.bin` files exist in the
+cooked root, the query returns no paths and logs an Error with the queried class and expected
+`_Generated/dta_manifest.bin` path. If the cooked root has no binaries, it returns no paths without
+an Error. It does not fall back to scanning the source folder, which is not staged in packaged builds.
 
 ### File Information Extraction
 
@@ -142,13 +158,14 @@ static bool CreateDynamicTextAssetFile(const UClass* DynamicTextAssetClass,
     const FString& UserFacingId, const FString& Extension,
     FSGDynamicTextAssetId& OutId, FString& OutFilePath);
 
-static bool DeleteDynamicTextAssetFile(const FString& FilePath);
+static bool DeleteDynamicTextAssetFile(const FString& FilePath, bool bBroadcastChange = true);
 
 static bool RenameDynamicTextAsset(const FString& SourceFilePath,
-    const FString& NewUserFacingId, FString& OutNewFilePath);
+    const FString& NewUserFacingId, FString& OutNewFilePath, bool bHandleSourceControl = true);
 
 static bool DuplicateDynamicTextAsset(const FString& SourceFilePath,
-    const FString& NewUserFacingId, FSGDynamicTextAssetId& OutNewId, FString& OutNewFilePath);
+    const FString& NewUserFacingId, FSGDynamicTextAssetId& OutNewId, FString& OutNewFilePath,
+    bool bHandleSourceControl = true);
 
 static bool FileExists(const FString& FilePath);
 static bool EnsureFolderExistsForClass(const UClass* DynamicTextAssetClass);
@@ -158,13 +175,20 @@ static bool EnsureFolderExistsForClass(const UClass* DynamicTextAssetClass);
 
 `RenameDynamicTextAsset` moves the file and updates the `userfacingid` metadata field in-place via the serializer's `UpdateFieldsInPlace` method. The GUID remains unchanged.
 
+A rename either completes or leaves the source unchanged. It does not leave the asset on disk twice unless the cleanup described below also fails:
+
+- If the source file is read-only (for example, not checked out), the rename is refused before anything is written. It logs an error asking you to check the file out or make it writable, and returns `false`. The file is not checked out automatically.
+- If the source cannot be deleted for any other reason (for example, another process holds it open), the newly written file is removed again, an error names both paths, and the method returns `false`. In the rare case that the new file cannot be removed either, the error says both copies exist and must be cleaned up by hand.
+- Source-control marks (mark-for-delete on the old path, mark-for-add on the new path, when `bHandleSourceControl` is true) and the `Renamed` broadcasts only happen after the source was deleted, so a failed rename makes no source-control change and broadcasts nothing. `OutNewFilePath` is empty on failure.
+
 `DuplicateDynamicTextAsset` copies the file with a new `FSGDynamicTextAssetId` and `UserFacingId`.
 
 ## Format Conversion (Editor Only)
 
 ```cpp
 #if WITH_EDITOR
-static bool ConvertFileFormat(const FString& SourceFilePath, const FString& TargetExtension, FString& OutNewFilePath);
+static bool ConvertFileFormat(const FString& SourceFilePath, const FString& TargetExtension,
+    FString& OutNewFilePath, bool bHandleSourceControl = true);
 #endif
 ```
 
@@ -172,19 +196,26 @@ Converts a dynamic text asset file from one serialization format to another (e.g
 
 1. Reads the source file and deserializes into an in-memory provider instance
 2. Re-serializes using the target format's serializer
-3. Writes the new file (same directory, same UserFacingId, different extension)
+3. Writes the new file in the class folder returned by `BuildFilePath`, using the same UserFacingId and a different extension
 4. Deletes the old source file
 
 All metadata (GUID, UserFacingId, Version, AssetTypeId) is preserved through the round-trip.
 
-**Important:** Source control operations (mark-for-add, mark-for-delete) are NOT handled by this method. The caller is responsible for managing source control state. The browser's `ConvertSelectedItems()` handles source control when invoking this from the UI.
+When `bHandleSourceControl` is true (the default) and the editor source-control bridge is registered, the old path is marked for delete and the new path for add. Source control is game thread only, so callers on other threads must pass `false`.
+
+A conversion either completes or leaves the source unchanged, with the same rules as a rename:
+
+- A read-only source is refused before the new file is written; the method logs an error and returns `false` without checking the file out.
+- If the source cannot be deleted for any other reason, the new file is removed again and the method returns `false`. If that cleanup also fails, the error says both copies exist and must be cleaned up by hand.
+- Source-control marks and the `Renamed` broadcasts only happen after the source was deleted.
 
 **Parameters:**
 - `SourceFilePath`: Absolute path to the source file
 - `TargetExtension`: Target format extension (e.g., `.dta.xml`, `.dta.yaml`)
-- `OutNewFilePath`: Output for the new file's absolute path
+- `OutNewFilePath`: Output for the new file's absolute path; empty on failure
+- `bHandleSourceControl`: Mark the old path for delete and the new path for add (default `true`)
 
-**Returns:** `true` if the conversion succeeded
+**Returns:** `true` if the conversion succeeded. `false` if it failed, in which case the source file is unchanged, `OutNewFilePath` is empty, and no source-control change or broadcast was made.
 
 ## Default Content Delegate
 
@@ -296,7 +327,7 @@ static const FSGDynamicTextAssetCookManifest* GetCookManifest();
 // In packaged builds: lazy-loads the manifest from the cooked directory
 ```
 
-When `ShouldUseCookedDirectory()` returns true, file lookups use the cooked directory and manifest for O(1) ID-based access instead of scanning the hierarchical directory tree. 
+When `ShouldUseCookedDirectory()` returns true, `FindFileForId()` builds the binary path from the ID and checks `FileExists()`. Class queries use the cook manifest.
 See [Binary Format](../Serialization/BinaryFormat.md) for the cooked output path and binary file structure.
 
 Binary file header details and encoding parameters are defined in separate headers: `SGBinaryDynamicTextAssetHeader.h` defines the 80-byte binary file header struct, and `SGBinaryEncodeParams.h` defines the encoding parameters used during binary compression. See [Binary Format](../Serialization/BinaryFormat.md) for full details.
@@ -331,11 +362,12 @@ In editor builds, files can be converted between registered serialization format
 
 ```cpp
 #if WITH_EDITOR
-static bool ConvertFileFormat(const FString& SourceFilePath, const FString& TargetExtension, FString& OutNewFilePath);
+static bool ConvertFileFormat(const FString& SourceFilePath, const FString& TargetExtension,
+    FString& OutNewFilePath, bool bHandleSourceControl = true);
 #endif
 ```
 
-The method reads the source file, deserializes into an in-memory provider, re-serializes using the target format, writes the new file, and deletes the old one. All metadata is preserved through the round-trip. The caller is responsible for source control operations (marking old file for delete, new file for add).
+The method reads the source file, deserializes into an in-memory provider, re-serializes using the target format, writes the new file, and deletes the old one. All metadata is preserved through the round-trip. By default it also marks the old file for delete and the new file for add in source control. If the old file is read-only or cannot be deleted, the conversion fails and leaves the source unchanged with no new file; see [Format Conversion (Editor Only)](#format-conversion-editor-only).
 
 See [Custom Serializer Guide](../Advanced/CustomSerializerGuide.md) for implementation details.
 

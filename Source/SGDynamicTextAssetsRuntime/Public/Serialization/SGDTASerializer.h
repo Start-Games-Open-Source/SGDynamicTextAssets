@@ -82,7 +82,7 @@ public:
 	 * @deprecated Use GetSerializerFormat() instead.
 	 * Returns the underlying uint32 type ID for backward compatibility.
 	 */
-	UE_DEPRECATED(5.6, "Use GetSerializerFormat() instead. Will be removed in UE 5.7")
+	UE_DEPRECATED(5.6, "Use GetSerializerFormat().GetTypeId() instead. Will be removed in UE 5.7")
 	virtual uint32 GetSerializerTypeId() const
 	{
 		return GetSerializerFormat().GetTypeId();

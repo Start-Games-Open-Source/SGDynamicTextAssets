@@ -119,7 +119,11 @@ public:
 
     /**
      * Finds all dynamic text asset files of a given class.
-     * 
+     *
+     * Packaged builds use the cook manifest and never fall back to scanning the
+     * source directory. If the manifest is unavailable while cooked binaries
+     * exist, the query returns no paths and logs an Error.
+     *
      * @param DynamicTextAssetClass The class to search for (includes subclasses)
      * @param OutFilePaths Array to populate with absolute file paths
      * @param bIncludeSubclasses If true, also searches subclass folders
@@ -127,11 +131,35 @@ public:
     static void FindAllFilesForClass(const UClass* DynamicTextAssetClass, TArray<FString>& OutFilePaths, bool bIncludeSubclasses = true);
 
     /**
+     * Finds cooked binary files for a class using a cook manifest.
+     *
+     * If CookManifest is null or not loaded, the output is empty. An Error is
+     * logged only when cooked binaries directly under CookedRootPath exist.
+     *
+     * @param DynamicTextAssetClass The class to search for
+     * @param CookManifest Loaded cook manifest, or nullptr if unavailable
+     * @param CookedRootPath Root directory containing flat cooked binary files
+     * @param OutFilePaths Array to populate with absolute file paths
+     * @param bIncludeSubclasses If true, also searches subclass entries
+     */
+    static void FindCookedFilesForClass(const UClass* DynamicTextAssetClass,
+        const FSGDynamicTextAssetCookManifest* CookManifest, const FString& CookedRootPath,
+        TArray<FString>& OutFilePaths, bool bIncludeSubclasses);
+
+    /**
      * Finds all dynamic text asset files in the root directory tree.
      * 
      * @param OutFilePaths Array to populate with absolute file paths
      */
     static void FindAllDynamicTextAssetFiles(TArray<FString>& OutFilePaths);
+
+    /**
+     * Finds cooked binary files directly under the specified root directory.
+     *
+     * @param CookedRootPath Root directory to scan
+     * @param OutFilePaths Array to populate with absolute file paths
+     */
+    static void FindCookedBinaryFilesInDirectory(const FString& CookedRootPath, TArray<FString>& OutFilePaths);
 
     /**
      * Extracts the UserFacingId from a file path.
@@ -166,6 +194,12 @@ public:
      * @return File info struct (check bIsValid)
      */
     static FSGDynamicTextAssetFileInfo ExtractFileInfoFromFile(const FString& FilePath);
+
+    /**
+     * Best-effort source-file info extraction that suppresses read errors for transiently missing or unreadable
+     * files. Cooked binary output is not included in source-format manifest counts.
+     */
+    static FSGDynamicTextAssetFileInfo TryExtractFileInfoFromFile(const FString& FilePath);
 
     /**
      * Ensures the folder structure exists for a given class.
@@ -260,7 +294,9 @@ public:
      * @param OutNewFilePath Output for the new file path after rename
      * @param bHandleSourceControl Default = true. When true and the editor source-control
      * bridge is registered, the old path is marked for delete and the new path for add.
-     * @return True if the rename succeeded
+     * @return True if the rename succeeded. False if it failed, including when the source is read-only
+     * (refused before writing) or cannot be deleted (the new file is removed again where possible). On failure the
+     * source is unchanged, OutNewFilePath is empty, and no source-control mark or broadcast is made.
      */
     static bool RenameDynamicTextAsset(const FString& SourceFilePath, const FString& NewUserFacingId, FString& OutNewFilePath, bool bHandleSourceControl = true);
 
@@ -299,7 +335,9 @@ public:
      * @param OutNewFilePath   Output for the new file's absolute path
      * @param bHandleSourceControl Default = true. When true and the editor source-control
      * bridge is registered, the old path is marked for delete and the new path for add.
-     * @return True if the conversion succeeded
+     * @return True if the conversion succeeded. False if it failed, including when the source is read-only
+     * (refused before writing) or cannot be deleted (the new file is removed again where possible). On failure the
+     * source is unchanged, OutNewFilePath is empty, and no source-control mark or broadcast is made.
      */
     static bool ConvertFileFormat(const FString& SourceFilePath, const FString& TargetExtension, FString& OutNewFilePath, bool bHandleSourceControl = true);
 #endif
@@ -377,16 +415,16 @@ public:
     // Serializer Registry
 
     /**
-     * Registers a serializer by type.
+     * Registers a serializer by type and returns whether registration succeeded.
      * Creates a TSharedRef<T> internally and registers by its file extension.
      *
      * @tparam T The serializer class to register
      */
     template<typename T>
-    static void RegisterSerializer()
+    static bool RegisterSerializer()
     {
         static_assert(std::is_base_of_v<ISGDynamicTextAssetSerializer, T>, "T must derive from ISGDynamicTextAssetSerializer");
-        RegisterSerializerInstance(MakeShared<T>());
+        return RegisterSerializerInstance(MakeShared<T>());
     }
 
     /**
@@ -515,6 +553,8 @@ public:
     static FOnDTAFileChanged ON_FILE_CHANGED;
 
 private:
+    static FSGDynamicTextAssetFileInfo ExtractFileInfoFromFileInternal(const FString& FilePath, bool bLogReadErrors);
+
 
     /**
      * Builds a relative path from class hierarchy (excludes USGDynamicTextAsset).
@@ -524,8 +564,8 @@ private:
      */
     static FString BuildClassHierarchyPath(const UClass* DynamicTextAssetClass);
 
-    /** Registers a serializer instance. Called by the template overload. */
-    static void RegisterSerializerInstance(TSharedRef<ISGDynamicTextAssetSerializer> Serializer);
+    /** Registers a serializer instance and returns whether registration succeeded. */
+    static bool RegisterSerializerInstance(TSharedRef<ISGDynamicTextAssetSerializer> Serializer);
 
     /** Removes a serializer by extension string. Called by the template overload. */
     static void UnregisterSerializerByExtension(const FString& Extension);

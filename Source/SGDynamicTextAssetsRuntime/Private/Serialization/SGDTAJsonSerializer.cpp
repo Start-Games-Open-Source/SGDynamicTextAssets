@@ -18,6 +18,20 @@
 
 const FSGDTASerializerFormat FSGDynamicTextAssetJsonSerializer::FORMAT(SGDynamicTextAssetConstants::JSON_SERIALIZER_TYPE_ID);
 
+namespace
+{
+    TSharedPtr<FJsonObject> FindDTAJsonFileInfo(const FJsonObject& RootObject)
+    {
+        const TSharedPtr<FJsonObject>* field = nullptr;
+        if (RootObject.TryGetObjectField(ISGDynamicTextAssetSerializer::KEY_FILE_INFORMATION, field)
+            || RootObject.TryGetObjectField(ISGDynamicTextAssetSerializer::KEY_METADATA_LEGACY, field))
+        {
+            return *field;
+        }
+        return nullptr;
+    }
+}
+
 #if WITH_EDITOR
 const FSlateBrush* FSGDynamicTextAssetJsonSerializer::GetIconBrush() const
 {
@@ -311,19 +325,12 @@ bool FSGDynamicTextAssetJsonSerializer::DeserializeProvider(const FString& InStr
         return false;
     }
 
-    // Extract file information sub-object
-    const TSharedPtr<FJsonObject>* fileInfoObjectPtr;
-    if (!rootObject->TryGetObjectField(KEY_FILE_INFORMATION, fileInfoObjectPtr))
-    {
-        rootObject->TryGetObjectField(KEY_METADATA_LEGACY, fileInfoObjectPtr);
-    }
-    if (!fileInfoObjectPtr || !fileInfoObjectPtr->IsValid())
+    const TSharedPtr<FJsonObject> fileInfoObject = FindDTAJsonFileInfo(*rootObject);
+    if (!fileInfoObject.IsValid())
     {
         UE_LOG(LogSGDynamicTextAssetsRuntime, Error, TEXT("FSGDynamicTextAssetJsonSerializer: JSON missing '%s' (or legacy '%s') block"), *KEY_FILE_INFORMATION, *KEY_METADATA_LEGACY);
         return false;
     }
-
-    const TSharedPtr<FJsonObject>& fileInfoObject = *fileInfoObjectPtr;
 
     // Validate class type matches  - type field may contain a GUID (new format) or class name (legacy)
     FString typeFieldValue;
@@ -648,20 +655,15 @@ bool FSGDynamicTextAssetJsonSerializer::ValidateStructure(const FString& InStrin
         return false;
     }
 
-    // Check for file information block
-    const TSharedPtr<FJsonObject>* fileInfoObjectPtr;
-    if (!rootObject->TryGetObjectField(KEY_FILE_INFORMATION, fileInfoObjectPtr))
-    {
-        rootObject->TryGetObjectField(KEY_METADATA_LEGACY, fileInfoObjectPtr);
-    }
-    if (!fileInfoObjectPtr || !fileInfoObjectPtr->IsValid())
+    const TSharedPtr<FJsonObject> fileInfoObject = FindDTAJsonFileInfo(*rootObject);
+    if (!fileInfoObject.IsValid())
     {
         OutErrorMessage = FString::Printf(TEXT("Missing required block '%s' (or legacy '%s')"), *KEY_FILE_INFORMATION, *KEY_METADATA_LEGACY);
         return false;
     }
 
     // Check type inside file information block
-    if (!(*fileInfoObjectPtr)->HasField(KEY_TYPE))
+    if (!fileInfoObject->HasField(KEY_TYPE))
     {
         OutErrorMessage = FString::Printf(TEXT("Missing required field KEY_TYPE(%s) inside file information block"), *KEY_TYPE);
         return false;
@@ -669,7 +671,7 @@ bool FSGDynamicTextAssetJsonSerializer::ValidateStructure(const FString& InStrin
 
     // If fileFormatVersion is present, validate it is a parseable version string
     FString formatVersionStr;
-    if ((*fileInfoObjectPtr)->TryGetStringField(KEY_FILE_FORMAT_VERSION, formatVersionStr))
+    if (fileInfoObject->TryGetStringField(KEY_FILE_FORMAT_VERSION, formatVersionStr))
     {
         FSGDynamicTextAssetVersion parsedVersion = FSGDynamicTextAssetVersion::ParseFromString(formatVersionStr);
         if (!parsedVersion.IsValid())
@@ -704,18 +706,11 @@ bool FSGDynamicTextAssetJsonSerializer::ExtractFileInfo(const FString& InString,
         return false;
     }
 
-    // Extract from file information sub-object
-    const TSharedPtr<FJsonObject>* fileInfoObjectPtr;
-    if (!rootObject->TryGetObjectField(KEY_FILE_INFORMATION, fileInfoObjectPtr))
-    {
-        rootObject->TryGetObjectField(KEY_METADATA_LEGACY, fileInfoObjectPtr);
-    }
-    if (!fileInfoObjectPtr || !fileInfoObjectPtr->IsValid())
+    const TSharedPtr<FJsonObject> fileInfoObject = FindDTAJsonFileInfo(*rootObject);
+    if (!fileInfoObject.IsValid())
     {
         return false;
     }
-
-    const TSharedPtr<FJsonObject>& fileInfoObject = *fileInfoObjectPtr;
 
     // Type field may contain a GUID (new format) or class name (legacy)
     FString typeFieldValue;
@@ -787,19 +782,12 @@ bool FSGDynamicTextAssetJsonSerializer::UpdateFieldsInPlace(FString& InOutConten
         return false;
     }
 
-    // Get file information sub-object
-    const TSharedPtr<FJsonObject>* fileInfoObjectPtr;
-    if (!rootObject->TryGetObjectField(KEY_FILE_INFORMATION, fileInfoObjectPtr))
-    {
-        rootObject->TryGetObjectField(KEY_METADATA_LEGACY, fileInfoObjectPtr);
-    }
-    if (!fileInfoObjectPtr || !fileInfoObjectPtr->IsValid())
+    const TSharedPtr<FJsonObject> fileInfoObject = FindDTAJsonFileInfo(*rootObject);
+    if (!fileInfoObject.IsValid())
     {
         UE_LOG(LogSGDynamicTextAssetsRuntime, Error, TEXT("FSGDynamicTextAssetJsonSerializer::UpdateFieldsInPlace: Missing file information block"));
         return false;
     }
-
-    TSharedPtr<FJsonObject> fileInfoObject = *fileInfoObjectPtr;
 
     // Apply each field update to the file information block
     bool bAnyUpdated = false;

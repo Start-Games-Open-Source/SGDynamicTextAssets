@@ -13,10 +13,10 @@ During the cook process, source files (`.dta.json`, `.dta.xml`, `.dta.yaml`) are
 | Build Stage | Path | Example |
 |-------------|------|---------|
 | Development source | `Content/SGDynamicTextAssets/{ClassPath}/` | `Content/SGDynamicTextAssets/WeaponData/excalibur.dta.json` |
-| Cooked binary | `Content/SGDynamicTextAssetsCooked/` | `Content/SGDynamicTextAssetsCooked/{GUID}.dta.bin` |
-| Packaged build | `{PackagedRoot}/Content/SGDynamicTextAssetsCooked/` | `MyGame/Content/SGDynamicTextAssetsCooked/{GUID}.dta.bin` |
+| Cooked binary | `Content/_SGDynamicTextAssetsCooked/` | `Content/_SGDynamicTextAssetsCooked/{GUID}.dta.bin` |
+| Packaged build | `{PackagedRoot}/Content/_SGDynamicTextAssetsCooked/` | `MyGame/Content/_SGDynamicTextAssetsCooked/{GUID}.dta.bin` |
 
-The cooked root path is defined by `FSGDynamicTextAssetFileManager::GetCookedDynamicTextAssetsRootPath()`, which returns `{ProjectContentDir}/SGDynamicTextAssetsCooked/`. Binary files are named by their GUID (e.g., `A1B2C3D4-E5F6-7890-ABCD-EF1234567890.dta.bin`).
+The cooked root path is defined by `FSGDynamicTextAssetFileManager::GetCookedDynamicTextAssetsRootPath()`, which returns `{ProjectContentDir}/_SGDynamicTextAssetsCooked/`. Binary files are named by their GUID (e.g., `A1B2C3D4-E5F6-7890-ABCD-EF1234567890.dta.bin`).
 
 ### Cooking Settings
 
@@ -24,7 +24,7 @@ The following settings on `USGDynamicTextAssetSettings` (Project Settings > Game
 
 | Setting | Default | Description |
 |---------|---------|-------------|
-| `bCleanCookedDirectoryBeforeCook` | `true` | Deletes all files in the cooked directory before cooking, preventing stale `.dta.bin` files from deleted assets |
+| `bCleanCookedDirectoryBeforeCook` | `true` | After every source file passes validation, deletes the previous cooked output (top-level `.dta.bin` files and `_Generated/`) in the output directory being cooked into, preventing stale `.dta.bin` files from deleted assets. A class-filtered cook (`-class`) deletes only the stale `.dta.bin` files of that class (see [Class-Filtered Cooks](CookPipeline.md#class-filtered-cooks)) |
 | `bDeleteCookedAssetsAfterPackaging` | `true` | Removes cooked `.dta.bin` files from the Content directory after packaging completes, preventing generated files from cluttering the Content Browser |
 | `DefaultCompressionMethod` | `Zlib` | Compression algorithm used for the binary payload |
 
@@ -93,7 +93,7 @@ enum class ESGDynamicTextAssetCompressionMethod : uint8
 };
 ```
 
-The default compression method is configurable in `USGDynamicTextAssetSettingsAsset::DefaultCompressionMethod`.
+The default compression method is configured in `USGDynamicTextAssetSettings::DefaultCompressionMethod`.
 The plugin uses Unreal's `FCompression` functions for executing compression/decompression,
 which allows you to extend additional compression methods if needed with minimal effort.
 
@@ -101,7 +101,7 @@ which allows you to extend additional compression methods if needed with minimal
 
 The `Custom` value (255) allows projects to use any compression format registered with Unreal's `FCompression` system. When `Custom` is selected:
 
-1. Set `DefaultCompressionMethod` to `Custom` in your settings asset.
+1. In project settings, set `DefaultCompressionMethod` to `Custom`.
 2. Set `CustomCompressionName` to the FName of the compression format (e.g., `"Oodle"`).
 3. The binary serializer resolves the format name via `USGDynamicTextAssetSettings::Get()->GetCustomCompressionName()`.
 

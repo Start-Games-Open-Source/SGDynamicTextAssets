@@ -11,7 +11,7 @@ The subsystem uses a two-thread model:
 | **Background (ThreadPool)** | File I/O only: `ReadRawFileContents()`, `FindFileForId()` |
 | **Game Thread** | Object creation (`NewObject`), deserialization, cache management, callback execution |
 
-All callbacks are marshaled to the game thread via `AsyncTask(ENamedThreads::GameThread, ...)`.
+Background-work completions are marshaled to the game thread via `AsyncTask(ENamedThreads::GameThread, ...)`. Invalid-input and cached by-Id requests complete immediately without dispatching work or changing the pending count.
 
 ## Async Loading Pipeline
 
@@ -34,20 +34,23 @@ Game Thread                          Background Thread
     | 5. AsyncTask(GameThread) <------------|
     |                                       |
     | 6. Check weakThis.Get() validity      |
-    | 7. Find serializer (by TypeId or ext) |
-    | 8. ExtractFileInfo → check cache       |
+    | 7. Internal loader decrements pending |
+    |    before checking read success       |
+    | 8. Find serializer (by TypeId or ext) |
+    | 9. ExtractFileInfo → check cache       |
     |    (may have loaded during async)     |
-    | 9. NewObject<UObject>(this, ClassPtr) |
-    | 10. DeserializeProvider()             |
-    | 11. Handle migration (editor: resave) |
-    | 12. Populate UserFacingId             |
-    | 13. AddToCache()                      |
+    | 10. NewObject<UObject>(this, ClassPtr) |
+    | 11. DeserializeProvider()             |
+    | 12. Handle migration (editor: resave) |
+    | 13. Populate UserFacingId             |
+    | 14. AddToCache()                      |
     |     → broadcasts OnDynamicTextAssetCached
-    | 14. PostDynamicTextAssetLoaded()      |
-    | 15. Native_ValidateDynamicTextAsset() |
-    | 16. Execute OnComplete callback       |
-    | 17. Decrement PendingAsyncLoads       |
+    | 15. PostDynamicTextAssetLoaded()      |
+    | 16. Native_ValidateDynamicTextAsset() |
+    | 17. Execute OnComplete callback       |
 ```
+
+If the subsystem is no longer valid at step 6, the continuation logs a Warning and invokes a bound callback with an empty provider and `false`. There is no surviving counter to decrement.
 
 ### LoadDynamicTextAssetAsync (by ID)
 
@@ -55,8 +58,12 @@ When loading by `FSGDynamicTextAssetId` instead of file path, the background thr
 
 1. Check cache first on game thread (return immediately if cached)
 2. Background thread calls `FindFileForId()` to locate the file
-3. If not found, return to game thread with failure
-4. If found, proceed with `ReadRawFileContents()` and the standard pipeline above
+3. If not found and the subsystem is still valid, decrement the pending count on the game thread before invoking a bound failure callback
+4. If found, read the file in the background, then check subsystem validity and resolve the class on the game thread
+5. If the class cannot be resolved, decrement the pending count before logging the Error and invoking a bound callback with an empty provider and `false`
+6. Otherwise, enter the internal loader above, which owns the decrement on that path
+
+The found-file continuation handles a missing subsystem just like the by-file entry point: log a Warning and invoke a bound failure callback. It does not access the old counter. Each path with a surviving subsystem balances its increment exactly once, including failures; an unresolved class does not leave `IsAsyncLoadInProgress()` stuck true.
 
 ### Thread Safety
 
@@ -71,6 +78,8 @@ int32 GetPendingAsyncLoadCount() const { return PendingAsyncLoads.GetValue(); }
 ```
 
 Async lambdas capture a `TWeakObjectPtr<USGDynamicTextAssetSubsystem>` to prevent use-after-free if the subsystem is destroyed before the background work completes.
+
+The counter is released before completion callbacks, not after them. The internal loader releases it on entry, before deserialization and caching, so use the callback rather than a zero count to consume a particular load's result.
 
 ## Cache Architecture
 

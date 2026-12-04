@@ -232,15 +232,20 @@ FReply SSGDynamicTextAssetDuplicateDialog::OnDuplicateClicked()
 
 		if (dataObjectClass)
 		{
-			FString proposedPath = FSGDynamicTextAssetFileManager::BuildFilePath(dataObjectClass, sanitizedName);
-			if (FSGDynamicTextAssetFileManager::FileExists(proposedPath))
+			const FString sourceExtension = FSGDynamicTextAssetFileManager::GetSupportedExtensionForFile(SourceFilePath);
+			if (!sourceExtension.IsEmpty())
 			{
-				if (ErrorText.IsValid())
+				const FString proposedPath = FSGDynamicTextAssetFileManager::BuildFilePath(
+					dataObjectClass, sanitizedName, sourceExtension);
+				if (FSGDynamicTextAssetFileManager::FileExists(proposedPath))
 				{
-					ErrorText->SetText(INVTEXT("A dynamic text asset with this name already exists."));
-					ErrorText->SetVisibility(EVisibility::Visible);
+					if (ErrorText.IsValid())
+					{
+						ErrorText->SetText(INVTEXT("A dynamic text asset with this name already exists."));
+						ErrorText->SetVisibility(EVisibility::Visible);
+					}
+					return FReply::Handled();
 				}
-				return FReply::Handled();
 			}
 		}
 	}

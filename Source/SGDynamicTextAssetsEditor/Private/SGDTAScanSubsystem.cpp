@@ -2,6 +2,7 @@
 
 #include "SGDTAScanSubsystem.h"
 
+#include "Async/Async.h"
 #include "Editor.h"
 #include "Management/SGDTAExtenderManifest.h"
 #include "Management/SGDTASerializerExtenderRegistry.h"
@@ -16,6 +17,8 @@
 #include "Utilities/SGDTAScanPriorities.h"
 #include "HAL/FileManager.h"
 #include "HAL/PlatformFileManager.h"
+#include "Misc/Paths.h"
+#include "Misc/ScopeLock.h"
 
 void USGDynamicTextAssetScanSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 {
@@ -25,10 +28,11 @@ void USGDynamicTextAssetScanSubsystem::Initialize(FSubsystemCollectionBase& Coll
 
 	bScanningInProgress = false;
 	bForceFullRescan = false;
+	bHasCompletedProjectInfoScan = false;
 
 	// Load project manifest from disk
-	const FString manifestPath = FSGDTAProjectManifest::GetDefaultManifestPath();
-	ProjectManifest.LoadFromFile(manifestPath);
+	ProjectManifestPath = FSGDTAProjectManifest::GetDefaultManifestPath();
+	ProjectManifest.LoadFromFile(ProjectManifestPath);
 
 	// Check organization version and migrate if needed
 	if (!ProjectManifest.IsLoaded() || !ProjectManifest.IsCurrentVersion())
@@ -44,7 +48,7 @@ void USGDynamicTextAssetScanSubsystem::Initialize(FSubsystemCollectionBase& Coll
 		}
 
 		ProjectManifest.SetOrganizationVersion(FSGDTAProjectManifest::CURRENT_ORGANIZATION_VERSION);
-		ProjectManifest.SaveToFile(manifestPath);
+		ProjectManifest.SaveToFile(ProjectManifestPath);
 	}
 
 	// Register the built-in extender discovery scan phase
@@ -69,15 +73,27 @@ void USGDynamicTextAssetScanSubsystem::Initialize(FSubsystemCollectionBase& Coll
 	projectInfoPhase.GetRemainingCount = [this]() { return PendingProjectInfoFiles.Num(); };
 	RegisterScanPhase(projectInfoPhase);
 
+	// Keep per-file format version tracking keyed to the current path when files are renamed or converted
+	FileChangedDelegateHandle = FSGDynamicTextAssetFileManager::ON_FILE_CHANGED.AddUObject(
+		this, &USGDynamicTextAssetScanSubsystem::HandleDTAFileChanged);
+
 	UE_LOG(LogSGDynamicTextAssetsEditor, Log, TEXT("USGDynamicTextAssetScanSubsystem initialized"));
 }
 
 void USGDynamicTextAssetScanSubsystem::Deinitialize()
 {
+	FSGDynamicTextAssetFileManager::ON_FILE_CHANGED.Remove(FileChangedDelegateHandle);
+	FileChangedDelegateHandle.Reset();
+	{
+		FScopeLock lock(&PendingRenameLock);
+		PendingRenameSourcePaths.Empty();
+	}
+
 	RegisteredPhases.Empty();
 	DiscoveredDTAFiles.Empty();
 	PendingExtenderClasses.Empty();
 	PendingProjectInfoFiles.Empty();
+	PendingProjectInfoChangePaths.Empty();
 
 	// Unbind from ticker subsystem
 	if (AllWorkCompleteDelegateHandle.IsValid())
@@ -190,15 +206,231 @@ const FSGDTAProjectManifest& USGDynamicTextAssetScanSubsystem::GetProjectManifes
 	return ProjectManifest;
 }
 
+void USGDynamicTextAssetScanSubsystem::UpdateProjectInfoForFile(const FString& FilePath, const FSGDTASerializerFormat& SerializerFormat, const FSGDynamicTextAssetVersion& FileFormatVersion)
+{
+	ProjectManifest.RecordFileVersion(FilePath, SerializerFormat, FileFormatVersion);
+	ProjectManifest.SaveToFile(ProjectManifestPath);
+}
+
 void USGDynamicTextAssetScanSubsystem::UpdateProjectInfoForFile(const FSGDTASerializerFormat& SerializerFormat, const FSGDynamicTextAssetVersion& FileFormatVersion)
 {
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	ProjectManifest.RecordFileVersion(SerializerFormat, FileFormatVersion);
-	ProjectManifest.SaveToFile(FSGDTAProjectManifest::GetDefaultManifestPath());
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	ProjectManifest.SaveToFile(ProjectManifestPath);
 }
 
 const TArray<FString>& USGDynamicTextAssetScanSubsystem::GetDiscoveredDTAFiles() const
 {
 	return DiscoveredDTAFiles;
+}
+
+void USGDynamicTextAssetScanSubsystem::HandleDTAFileChanged(ESGDynamicTextAssetFileChangeKind Kind, const FString& FilePath, const FGuid& Guid)
+{
+	if (Kind == ESGDynamicTextAssetFileChangeKind::Renamed)
+	{
+		// Without a GUID the two broadcasts cannot be paired; the next full scan corrects the counts
+		if (!Guid.IsValid())
+		{
+			UE_LOG(LogSGDynamicTextAssetsEditor, Verbose,
+				TEXT("USGDynamicTextAssetScanSubsystem::HandleDTAFileChanged: Renamed FilePath(%s) has no GUID, skipping tracking update"), *FilePath);
+			return;
+		}
+
+		// Rename and convert broadcast the old path first, then the new path, with the same GUID
+		FString oldFilePath;
+		{
+			FScopeLock lock(&PendingRenameLock);
+			if (!PendingRenameSourcePaths.RemoveAndCopyValue(Guid, oldFilePath))
+			{
+				PendingRenameSourcePaths.Add(Guid, FilePath);
+				return;
+			}
+		}
+
+		// The broadcast can come from any thread; the manifest is game-thread-only
+		if (!IsInGameThread())
+		{
+			TWeakObjectPtr<USGDynamicTextAssetScanSubsystem> weakThis(this);
+			const FString newFilePath = FilePath;
+			AsyncTask(ENamedThreads::GameThread, [weakThis, oldFilePath, newFilePath]()
+			{
+				if (USGDynamicTextAssetScanSubsystem* scanSubsystem = weakThis.Get())
+				{
+					scanSubsystem->ProcessRenamedFileOnGameThread(oldFilePath, newFilePath);
+				}
+			});
+
+			return;
+		}
+
+		ProcessRenamedFileOnGameThread(oldFilePath, FilePath);
+		return;
+	}
+
+	// Non-rename events are path-based; their GUID is not needed for manifest tracking.
+	if (!IsInGameThread())
+	{
+		TWeakObjectPtr<USGDynamicTextAssetScanSubsystem> weakThis(this);
+		const FString changedFilePath = FilePath;
+		AsyncTask(ENamedThreads::GameThread, [weakThis, Kind, changedFilePath]()
+		{
+			if (USGDynamicTextAssetScanSubsystem* scanSubsystem = weakThis.Get())
+			{
+				scanSubsystem->ProcessFileChangeOnGameThread(Kind, changedFilePath);
+			}
+		});
+		return;
+	}
+
+	ProcessFileChangeOnGameThread(Kind, FilePath);
+}
+
+void USGDynamicTextAssetScanSubsystem::ProcessFileChangeOnGameThread(ESGDynamicTextAssetFileChangeKind Kind, const FString& FilePath)
+{
+	// Incremental counts must cover the same directory as the startup discovery pass.
+	const FString sourceRoot = FPaths::ConvertRelativePathToFull(FSGDynamicTextAssetFileManager::GetDynamicTextAssetsRootPath());
+	if (!FPaths::IsUnderDirectory(FPaths::ConvertRelativePathToFull(FilePath), sourceRoot))
+	{
+		return;
+	}
+
+	if (bScanningInProgress)
+	{
+		QueuePendingProjectInfoChangePath(FilePath);
+		return;
+	}
+	if (!bHasCompletedProjectInfoScan)
+	{
+		QueuePendingProjectInfoChangePath(FilePath);
+		return;
+	}
+
+	switch (Kind)
+	{
+	case ESGDynamicTextAssetFileChangeKind::Created:
+	case ESGDynamicTextAssetFileChangeKind::Modified:
+	case ESGDynamicTextAssetFileChangeKind::Deleted:
+		break;
+	case ESGDynamicTextAssetFileChangeKind::Renamed:
+	default:
+		return;
+	}
+
+	// Event order is not reliable when broadcasts arrive off-thread. Reconcile from the
+	// path's current disk state so a delayed delete cannot remove a recreated file.
+	if (ReconcileFilePath(ProjectManifest, FilePath))
+	{
+		ProjectManifest.SaveToFile(ProjectManifestPath);
+	}
+}
+
+bool USGDynamicTextAssetScanSubsystem::ReconcileFilePath(
+	FSGDTAProjectManifest& Manifest, const FString& FilePath)
+{
+	const FSGDynamicTextAssetFileInfo fileInfo = FSGDynamicTextAssetFileManager::TryExtractFileInfoFromFile(FilePath);
+	if (fileInfo.bIsValid && fileInfo.SerializerFormat.IsValid())
+	{
+		return Manifest.RecordFileVersionIfChanged(FilePath, fileInfo.SerializerFormat, fileInfo.FileFormatVersion);
+	}
+
+	return Manifest.RemoveTrackedFile(FilePath);
+}
+
+void USGDynamicTextAssetScanSubsystem::ReconcilePendingProjectInfoChanges()
+{
+	for (const FString& pendingPath : PendingProjectInfoChangePaths)
+	{
+		ReconcileFilePath(ProjectManifest, pendingPath);
+	}
+
+	PendingProjectInfoChangePaths.Empty();
+}
+
+void USGDynamicTextAssetScanSubsystem::QueuePendingProjectInfoChangePath(const FString& FilePath)
+{
+	for (const FString& pendingPath : PendingProjectInfoChangePaths)
+	{
+		if (FPaths::IsSamePath(pendingPath, FilePath))
+		{
+			return;
+		}
+	}
+
+	PendingProjectInfoChangePaths.Add(FilePath);
+}
+
+bool USGDynamicTextAssetScanSubsystem::RemovePendingProjectInfoChangePath(const FString& FilePath)
+{
+	const int32 removedCount = PendingProjectInfoChangePaths.RemoveAll(
+		[&FilePath](const FString& pendingPath)
+		{
+			return FPaths::IsSamePath(pendingPath, FilePath);
+		});
+
+	return removedCount > 0;
+}
+
+void USGDynamicTextAssetScanSubsystem::ProcessRenamedFileOnGameThread(const FString& OldFilePath, const FString& NewFilePath)
+{
+	const bool bWasTracked = ProjectManifest.RenameTrackedFile(OldFilePath, NewFilePath);
+	const FString sourceRoot = FPaths::ConvertRelativePathToFull(
+		FSGDynamicTextAssetFileManager::GetDynamicTextAssetsRootPath());
+	const FString oldFullPath = FPaths::ConvertRelativePathToFull(OldFilePath);
+	const FString newFullPath = FPaths::ConvertRelativePathToFull(NewFilePath);
+	const bool bOldPathUnderSourceRoot = FPaths::IsUnderDirectory(oldFullPath, sourceRoot);
+	const bool bNewPathUnderSourceRoot = FPaths::IsUnderDirectory(newFullPath, sourceRoot);
+
+	if (bScanningInProgress || !bHasCompletedProjectInfoScan)
+	{
+		if (bOldPathUnderSourceRoot)
+		{
+			QueuePendingProjectInfoChangePath(OldFilePath);
+		}
+
+		if (bNewPathUnderSourceRoot)
+		{
+			QueuePendingProjectInfoChangePath(NewFilePath);
+		}
+	}
+
+	if (bWasTracked)
+	{
+		// A format conversion changes the serializer, so refresh the moved contribution from the new file's header
+		const FSGDynamicTextAssetFileInfo fileInfo = FSGDynamicTextAssetFileManager::ExtractFileInfoFromFile(NewFilePath);
+		if (fileInfo.bIsValid && fileInfo.SerializerFormat.IsValid())
+		{
+			ProjectManifest.RecordFileVersion(NewFilePath, fileInfo.SerializerFormat, fileInfo.FileFormatVersion);
+		}
+	}
+
+	if (bScanningInProgress || !bHasCompletedProjectInfoScan)
+	{
+		if (bWasTracked)
+		{
+			ProjectManifest.SaveToFile(ProjectManifestPath);
+		}
+
+		return;
+	}
+
+	// Reconcile both paths from disk. A delayed rename callback may arrive after the scan,
+	// or the old path may already have been recreated with a different file.
+	bool bManifestChanged = bWasTracked;
+	if (bOldPathUnderSourceRoot)
+	{
+		bManifestChanged |= ReconcileFilePath(ProjectManifest, OldFilePath);
+	}
+
+	if (bNewPathUnderSourceRoot)
+	{
+		bManifestChanged |= ReconcileFilePath(ProjectManifest, NewFilePath);
+	}
+
+	if (bManifestChanged)
+	{
+		ProjectManifest.SaveToFile(ProjectManifestPath);
+	}
 }
 
 FSGDTATickerWorkItem USGDynamicTextAssetScanSubsystem::ConvertPhaseToWorkItem(const FSGDynamicTextAssetScanPhase& Phase) const
@@ -228,6 +460,8 @@ FSGDTATickerWorkItem USGDynamicTextAssetScanSubsystem::ConvertPhaseToWorkItem(co
 void USGDynamicTextAssetScanSubsystem::OnTickerAllWorkComplete()
 {
 	bScanningInProgress = false;
+	bHasCompletedProjectInfoScan = true;
+	ReconcilePendingProjectInfoChanges();
 	DiscoveredDTAFiles.Empty();
 
 	UpdateProjectManifestFileLists();
@@ -347,11 +581,11 @@ bool USGDynamicTextAssetScanSubsystem::ProcessOneProjectInfoItem()
 	}
 
 	const FString filePath = PendingProjectInfoFiles.Pop(EAllowShrinking::No);
-	const FSGDynamicTextAssetFileInfo fileInfo = FSGDynamicTextAssetFileManager::ExtractFileInfoFromFile(filePath);
+	const FSGDynamicTextAssetFileInfo fileInfo = FSGDynamicTextAssetFileManager::TryExtractFileInfoFromFile(filePath);
 
 	if (fileInfo.bIsValid && fileInfo.SerializerFormat.IsValid())
 	{
-		ProjectManifest.RecordFileVersion(fileInfo.SerializerFormat, fileInfo.FileFormatVersion);
+		ProjectManifest.RecordFileVersion(filePath, fileInfo.SerializerFormat, fileInfo.FileFormatVersion);
 	}
 
 	return !PendingProjectInfoFiles.IsEmpty();
@@ -359,8 +593,10 @@ bool USGDynamicTextAssetScanSubsystem::ProcessOneProjectInfoItem()
 
 void USGDynamicTextAssetScanSubsystem::OnProjectInfoPhaseComplete()
 {
+	ReconcilePendingProjectInfoChanges();
+	bHasCompletedProjectInfoScan = true;
 	ProjectManifest.PopulateCurrentSerializerVersions();
-	ProjectManifest.SaveToFile(FSGDTAProjectManifest::GetDefaultManifestPath());
+	ProjectManifest.SaveToFile(ProjectManifestPath);
 
 	UE_LOG(LogSGDynamicTextAssetsEditor, Log,
 		TEXT("USGDynamicTextAssetScanSubsystem: Project info phase complete, cache saved"));
@@ -398,7 +634,7 @@ void USGDynamicTextAssetScanSubsystem::UpdateProjectManifestFileLists()
 	ProjectManifest.SetExtenderManifestPaths(extenderRelPaths);
 
 	// Save updated manifest
-	ProjectManifest.SaveToFile(FSGDTAProjectManifest::GetDefaultManifestPath());
+	ProjectManifest.SaveToFile(ProjectManifestPath);
 }
 
 void USGDynamicTextAssetScanSubsystem::MigrateOrganizationV0ToV1()

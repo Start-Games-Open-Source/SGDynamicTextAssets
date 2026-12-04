@@ -40,7 +40,8 @@ public:
 
 	/**
 	 * Renames a dynamic text asset by moving the file to a new path.
-	 * The ID remains unchanged.
+	 * The ID remains unchanged. Unsaved editor edits for the file, from an open or closed tab,
+	 * move to the new path and stay unsaved.
 	 *
 	 * @param SourceFilePath Absolute path to the source file
 	 * @param NewUserFacingId The new human-readable name
@@ -64,6 +65,7 @@ public:
 
 	/**
 	 * Deletes a dynamic text asset file.
+	 * On success, unsaved editor edits for the file are discarded and its open editor tab closes.
 	 *
 	 * @param FilePath Absolute path to the file to delete
 	 * @return True if the file was deleted or didn't exist

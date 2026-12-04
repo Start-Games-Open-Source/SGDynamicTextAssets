@@ -44,8 +44,8 @@ public:
  * handles directory-level persistence: scanning for manifest files, loading
  * them, and saving dirty manifests back to disk.
  *
- * File naming convention: DTA_{FrameworkKey}_extenders.dta.json / .dta.bin
- * Example: DTA_AssetBundleExtenders_extenders.dta.json
+ * File naming convention: DTA_{FrameworkKey}_Extenders.dta.json / .dta.bin
+ * Example: DTA_AssetBundles_Extenders.dta.json
  */
 class SGDYNAMICTEXTASSETSRUNTIME_API FSGDTASerializerExtenderRegistry
 {
@@ -79,7 +79,7 @@ public:
 
 	/**
 	 * Scans a directory for manifest files and loads each into a managed manifest.
-	 * Files must match the naming pattern: DTA_{FrameworkKey}_extenders.dta.json
+	 * Files must match the naming pattern: DTA_{FrameworkKey}_Extenders.dta.json
 	 *
 	 * @param Directory Absolute path to the directory containing manifest files
 	 * @return True if at least one manifest was loaded successfully
@@ -88,7 +88,7 @@ public:
 
 	/**
 	 * Saves all dirty manifests to the given directory.
-	 * Each manifest is written as DTA_{FrameworkKey}_extenders.dta.json.
+	 * Each manifest is written as DTA_{FrameworkKey}_Extenders.dta.json.
 	 *
 	 * @param Directory Absolute path to write manifest files
 	 * @return True if all saves succeeded
@@ -97,7 +97,7 @@ public:
 
 	/**
 	 * Scans a directory for binary manifest files and loads each into a managed manifest.
-	 * Files must match the naming pattern: DTA_{FrameworkKey}_extenders.dta.bin
+	 * Files must match the naming pattern: DTA_{FrameworkKey}_Extenders.dta.bin
 	 *
 	 * @param Directory Absolute path to the directory containing binary manifest files
 	 * @return True if at least one manifest was loaded successfully
@@ -106,7 +106,7 @@ public:
 
 	/**
 	 * Saves all managed manifests as binary files to the given directory.
-	 * Each manifest is written as DTA_{FrameworkKey}_extenders.dta.bin.
+	 * Each manifest is written as DTA_{FrameworkKey}_Extenders.dta.bin.
 	 * Unlike SaveAllManifests, this always writes every manifest regardless of dirty state.
 	 *
 	 * @param CookedDirectory Absolute path to write binary manifest files

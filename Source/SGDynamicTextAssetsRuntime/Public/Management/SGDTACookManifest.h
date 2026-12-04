@@ -66,6 +66,9 @@ public:
 	 * Writes a compact binary format with a deduplicated string table and
 	 * truncated SHA-1 integrity hash.
 	 *
+	 * Entries are written sorted by Id, not in AddEntry order, so the same set of entries
+	 * always produces identical output and the same content hash.
+	 *
 	 * @param DirectoryPath Absolute path to the output directory
 	 * @return True if file was written successfully
 	 */

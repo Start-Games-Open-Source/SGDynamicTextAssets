@@ -53,14 +53,14 @@ Each tile can carry two independent corner overlays. They are driven by separate
 | Overlay | Corner | Driven by | Shown when |
 |---------|--------|-----------|------------|
 | **Source-control badge** | Top-left | The active provider's own status icon (`ISourceControlState::GetIcon()`) | The file is tracked and in a state the provider draws a marker for. No badge for a clean/up-to-date file, and no badge when source control is disabled. |
-| **Unsaved-change star** | Top-right | Editor dirty state only | An open editor for the file has unsaved edits. Independent of source control, so it appears whether or not source control is enabled. |
+| **Unsaved-change star** | Top-right | Editor dirty state only | The file has unsaved editor edits, from an open tab or a tab closed without saving. Independent of source control, so it appears whether or not source control is enabled. |
 
 The badge is the provider's engine-faithful icon rather than a plugin icon set, so its appearance follows Perforce, Subversion, or Git conventions per provider. For the full per-provider presentation model (which states draw a marker, and why a clean tracked file shows nothing), see the badge-drawing model in [Source Control](SourceControl.md).
 
 The tile tooltip adds two lines below the base asset information when they apply:
 
 - The **source-control line** is taken verbatim from the provider's `ISourceControlState::GetDisplayTooltip()` for the file. It is skipped when source control is disabled. See the tile tooltip section of [Source Control](SourceControl.md) for how this line is sourced.
-- The **unsaved-change line** is the shipped string `Has unsaved changes.`, shown when an open editor for the file has unsaved edits.
+- The **unsaved-change line** is the shipped string `Has unsaved changes.`, shown when the file has unsaved editor edits, from an open tab or a tab closed without saving.
 
 ![A tile showing the source-control badge in the top-left corner and the unsaved-change star in the top-right corner.](images/SCCBadgeExample.png) 
 
@@ -100,9 +100,10 @@ Right-click an item in the asset grid for additional operations:
 - **Show in Reference Viewer**: Opens the Reference Viewer for this asset
 - **Copy ID**: Copies the `FSGDynamicTextAssetId` string to the clipboard
 - **Show in Explorer**: Opens the containing folder
-- **Convert File Format >**: A submenu listing all registered file formats except the asset's current format and binary.
+- **Change File Type >**: A submenu listing all registered file formats except the asset's current format and binary.
   The submenu is built dynamically from serializers returned by `FSGDynamicTextAssetFileManager::GetAllRegisteredSerializers()`.
   Each entry is displayed as the format name with its extension (e.g., `"XML (.dta.xml)"`).
+  The browser saves pending edits before converting, including edits from a closed asset tab. If that save fails or you decline a validation warning, the browser skips that file, keeps its edits, and continues with the remaining selection.
   Conversion is performed by `FSGDynamicTextAssetFileManager::ConvertFileFormat()`, which deserializes the file using its current serializer, re-serializes with the target serializer, writes the new file, and deletes the old one.
   Source control integration marks the new file for add and the old file for delete.
   A notification displays the success or failure count after the operation completes.

@@ -44,6 +44,15 @@ bool FSGDynamicTextAssetCookManifest::SaveToFileBinary(const FString& DirectoryP
 	FString filePath = FPaths::Combine(DirectoryPath,
 		FSGDynamicTextAssetCookManifestBinaryHeader::BINARY_MANIFEST_FILENAME);
 
+	// Write entries in Id order so the same entries always produce the same file order and content hash.
+	// Callers add entries in file scan order, which is not stable between runs because
+	// IFileManager::FindFilesRecursive visits sibling directories in parallel.
+	TArray<FSGDynamicTextAssetCookManifestEntry> sortedEntries = Entries;
+	sortedEntries.StableSort([](const FSGDynamicTextAssetCookManifestEntry& A, const FSGDynamicTextAssetCookManifestEntry& B)
+	{
+		return A.Id.GetGuid() < B.Id.GetGuid();
+	});
+
 	// Step 1: Build deduplicated string table from all entries
 	FSGDynamicTextAssetCookManifestStringTable stringTable;
 
@@ -54,9 +63,9 @@ bool FSGDynamicTextAssetCookManifest::SaveToFileBinary(const FString& DirectoryP
 	};
 
 	TArray<FBinaryEntryIndices> entryIndices;
-	entryIndices.Reserve(Entries.Num());
+	entryIndices.Reserve(sortedEntries.Num());
 
-	for (const FSGDynamicTextAssetCookManifestEntry& entry : Entries)
+	for (const FSGDynamicTextAssetCookManifestEntry& entry : sortedEntries)
 	{
 		FBinaryEntryIndices indices;
 		indices.ClassNameIndex = stringTable.AddString(entry.ClassName);
@@ -68,12 +77,12 @@ bool FSGDynamicTextAssetCookManifest::SaveToFileBinary(const FString& DirectoryP
 
 	// Step 2: Create memory writer
 	TArray<uint8> buffer;
-	buffer.Reserve(FSGDynamicTextAssetCookManifestBinaryHeader::HEADER_SIZE + (Entries.Num() * 40) + 4096);
+	buffer.Reserve(FSGDynamicTextAssetCookManifestBinaryHeader::HEADER_SIZE + (sortedEntries.Num() * 40) + 4096);
 	FMemoryWriter writer(buffer);
 
 	// Step 3: Write header with placeholder ContentHash
 	FSGDynamicTextAssetCookManifestBinaryHeader header;
-	header.EntryCount = static_cast<uint32>(Entries.Num());
+	header.EntryCount = static_cast<uint32>(sortedEntries.Num());
 	// StringTableOffset and ContentHash will be patched later
 	header.Serialize(writer);
 
@@ -81,9 +90,9 @@ bool FSGDynamicTextAssetCookManifest::SaveToFileBinary(const FString& DirectoryP
 	int64 entriesStartOffset = writer.Tell();
 
 	// Step 5: Write each entry (40 bytes each)
-	for (int32 i = 0; i < Entries.Num(); ++i)
+	for (int32 i = 0; i < sortedEntries.Num(); ++i)
 	{
-		const FSGDynamicTextAssetCookManifestEntry& entry = Entries[i];
+		const FSGDynamicTextAssetCookManifestEntry& entry = sortedEntries[i];
 		FBinaryEntryIndices& indices = entryIndices[i];
 
 		// Write FGuid for asset Id (16 bytes)
@@ -142,7 +151,7 @@ bool FSGDynamicTextAssetCookManifest::SaveToFileBinary(const FString& DirectoryP
 
 	UE_LOG(LogSGDynamicTextAssetsRuntime, Log,
 		TEXT("FSGDynamicTextAssetCookManifest: Saved binary manifest with %d entries (%d unique strings) to '%s'"),
-		Entries.Num(), stringTable.Num(), *filePath);
+		sortedEntries.Num(), stringTable.Num(), *filePath);
 	return true;
 }
 
