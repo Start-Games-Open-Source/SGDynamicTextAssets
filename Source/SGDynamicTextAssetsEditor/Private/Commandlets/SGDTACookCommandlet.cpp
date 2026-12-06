@@ -3,6 +3,7 @@
 #include "Commandlets/SGDTACookCommandlet.h"
 
 #include "SGDTAEditorLogs.h"
+#include "AssetRegistry/AssetRegistryModule.h"
 #include "Management/SGDTAFileManager.h"
 #include "Management/SGDynamicTextAssetFileInfo.h"
 #include "Utilities/SGDTACookUtils.h"
@@ -40,13 +41,50 @@ int32 USGDynamicTextAssetCookCommandlet::Main(const FString& Params)
 		return 1;
 	}
 
-	// Standalone clean mode: delete all cooked files and exit
+	// Determine output directory (before -clean, so -clean -output=X cleans X)
+	FString outputDirectory;
+	if (outputPath.IsEmpty())
+	{
+		// Default: flat cooked directory (ID-named files + manifest)
+		outputDirectory = FSGDynamicTextAssetCookUtils::GetCookedOutputRootPath();
+	}
+	else
+	{
+		// Resolve relative to project root
+		outputDirectory = FPaths::Combine(FPaths::ProjectDir(), outputPath);
+		FPaths::NormalizeDirectoryName(outputDirectory);
+	}
+
+	UE_LOG(LogSGDynamicTextAssetsEditor, Log, TEXT("USGDynamicTextAssetCookCommandlet::Main: OutputDirectory(%s)"), *outputDirectory);
+
+	// Standalone clean mode: delete the cooked files in the output directory and exit
 	if (bCleanOnly)
 	{
 		UE_LOG(LogSGDynamicTextAssetsEditor, Log, TEXT("Mode: Clean only (delete cooked files)"));
-		bool bCleanSuccess = FSGDynamicTextAssetCookUtils::CleanCookedDirectory();
+		bool bCleanSuccess = FSGDynamicTextAssetCookUtils::CleanCookedDirectory(outputDirectory);
 		UE_LOG(LogSGDynamicTextAssetsEditor, Log, TEXT("=== SGDynamicTextAssetCook Commandlet Finished (clean) ==="));
 		return bCleanSuccess ? 0 : 1;
+	}
+
+	// Validation checks soft references against the Asset Registry, which a commandlet only has for the paths some
+	// code has scanned until the full search completes. The plugin's Config/Engine.ini adds this commandlet to
+	// [AssetRegistry] CommandletsUsingAR, so the engine starts that search at launch, as it does for the UE cook,
+	// and this waits for it.
+	UE_LOG(LogSGDynamicTextAssetsEditor, Log, TEXT("USGDynamicTextAssetCookCommandlet::Main: Waiting for the Asset Registry search before validation..."));
+	IAssetRegistry& assetRegistry = FModuleManager::LoadModuleChecked<FAssetRegistryModule>(TEXT("AssetRegistry")).Get();
+	if (assetRegistry.IsSearchAsync() && assetRegistry.IsSearchAllAssets())
+	{
+		assetRegistry.WaitForCompletion();
+	}
+	else
+	{
+		// Validation still needs the full registry, but a search started this late can save a pruned gather cache
+		UE_LOG(LogSGDynamicTextAssetsEditor, Warning,
+			TEXT("USGDynamicTextAssetCookCommandlet::Main: The Asset Registry search did not start at launch, so a synchronous search runs now. "
+				"This can shrink the project's Asset Registry cache (Intermediate/CachedAssetRegistry_*.bin). "
+				"Either the '+CommandletsUsingAR=SGDynamicTextAssetCook' entry under [AssetRegistry] from the plugin's Config/Engine.ini "
+				"is missing, the search at launch was turned off (-AssetGatherAll=false), or the Asset Registry gatherer runs synchronously (-AssetGatherSync=true)."));
+		assetRegistry.SearchAllAssets(true);
 	}
 
 	if (bValidateOnly)
@@ -66,22 +104,6 @@ int32 USGDynamicTextAssetCookCommandlet::Main(const FString& Params)
 	{
 		UE_LOG(LogSGDynamicTextAssetsEditor, Log, TEXT("Class filter: %s"), *classFilter);
 	}
-
-	// Determine output directory
-	FString outputDirectory;
-	if (outputPath.IsEmpty())
-	{
-		// Default: flat cooked directory (ID-named files + manifest)
-		outputDirectory = FSGDynamicTextAssetCookUtils::GetCookedOutputRootPath();
-	}
-	else
-	{
-		// Resolve relative to project root
-		outputDirectory = FPaths::Combine(FPaths::ProjectDir(), outputPath);
-		FPaths::NormalizeDirectoryName(outputDirectory);
-	}
-
-	UE_LOG(LogSGDynamicTextAssetsEditor, Log, TEXT("Output directory: %s"), *outputDirectory);
 
 	// Validate-only mode: just validate files
 	if (bValidateOnly)

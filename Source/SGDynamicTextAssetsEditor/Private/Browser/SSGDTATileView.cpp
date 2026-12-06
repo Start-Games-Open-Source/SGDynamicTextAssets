@@ -18,6 +18,7 @@
 #include "Framework/Notifications/NotificationManager.h"
 #include "HAL/PlatformApplicationMisc.h"
 #include "Misc/MessageDialog.h"
+#include "Misc/Paths.h"
 #include "ReferenceViewer/SGDTAReferenceSubsystem.h"
 #include "Utilities/SGDTASCCStatusCache.h"
 #include "Utilities/SGDTASourceControl.h"
@@ -649,9 +650,6 @@ TSharedPtr<SWidget> SSGDynamicTextAssetTileView::GenerateContextMenu()
                 UE_LOG(LogSGDynamicTextAssetsEditor, Log, TEXT("Renamed dynamic text asset via context menu: %s -> %s"),
                     *selectedItem->UserFacingId, *newFilePath);
 
-                // Notify any open editor about the rename so it updates its file path and title
-                FSGDynamicTextAssetEditorToolkit::NotifyFileRenamed(oldFilePath, newFilePath);
-
                 // Extract file info from the new file to update the list item
                 FSGDynamicTextAssetFileInfo fileInfo = FSGDynamicTextAssetFileManager::ExtractFileInfoFromFile(newFilePath);
                 if (fileInfo.bIsValid)
@@ -659,6 +657,7 @@ TSharedPtr<SWidget> SSGDynamicTextAssetTileView::GenerateContextMenu()
                     // Update the selected item in-place
                     selectedItem->UserFacingId = fileInfo.UserFacingId;
                     selectedItem->FilePath = newFilePath;
+                    RemoveOtherItemsAtPath(newFilePath, selectedItem);
 
                     // Re-sort AllItems by UserFacingId
                     AllItems.Sort([](const TSharedPtr<FSGDTAAssetListItem>& A, const TSharedPtr<FSGDTAAssetListItem>& B)
@@ -730,6 +729,7 @@ TSharedPtr<SWidget> SSGDynamicTextAssetTileView::GenerateContextMenu()
                         fileInfo.SerializerFormat
                     );
                     AllItems.Add(newItem);
+                    RemoveOtherItemsAtPath(createdFilePath, newItem);
 
                     // Sort AllItems by UserFacingId
                     AllItems.Sort([](const TSharedPtr<FSGDTAAssetListItem>& A, const TSharedPtr<FSGDTAAssetListItem>& B)
@@ -1382,6 +1382,31 @@ void SSGDynamicTextAssetTileView::ApplyInstanceFilter()
             FilteredItems.Add(item);
         }
     }
+}
+
+int32 SSGDynamicTextAssetTileView::RemoveOtherItemsAtPath(const FString& FilePath, const TSharedPtr<FSGDTAAssetListItem>& KeptItem)
+{
+    const int32 removedCount = AllItems.RemoveAll([&FilePath, &KeptItem](const TSharedPtr<FSGDTAAssetListItem>& Item)
+    {
+        if (!Item.IsValid())
+        {
+            return false;
+        }
+        if (Item == KeptItem)
+        {
+            return false;
+        }
+        return FPaths::IsSamePath(Item->FilePath, FilePath);
+    });
+
+    if (removedCount > 0)
+    {
+        UE_LOG(LogSGDynamicTextAssetsEditor, Log,
+            TEXT("SSGDynamicTextAssetTileView::RemoveOtherItemsAtPath: Removed stale rows RemovedCount(%d) FilePath(%s)"),
+            removedCount, *FilePath);
+    }
+
+    return removedCount;
 }
 
 int32 SSGDynamicTextAssetTileView::GetContentIndex() const

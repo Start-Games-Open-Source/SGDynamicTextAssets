@@ -13,6 +13,7 @@
 
 class FJsonObject;
 class FSGDynamicTextAssetTypeManifest;
+struct FSGDynamicTextAssetFileInfo;
 
 class USGDTAAssetBundleExtender;
 
@@ -25,16 +26,41 @@ DECLARE_MULTICAST_DELEGATE(FOnTypeManifestUpdated);
 /**
  * Singleton registry for managing dynamic text asset class registrations.
  *
- * Modules that define base dynamic text asset types should register them here
- * during their StartupModule. The registry maintains a list of all valid
- * dynamic text asset classes and provides lookup functionality.
+ * The registry maintains a list of all valid dynamic text asset classes and provides lookup functionality.
+ * USGDynamicTextAsset is registered in Initialize, so its subclasses never need registration.
+ * Only independent roots (UObjects that implement ISGDynamicTextAssetProvider directly) must be registered.
+ *
+ * Do not register from StartupModule. PreDefault, Default and PostDefault modules start before
+ * GEngine exists, and this registry is only created later in UEngine::Init. Register from a
+ * UEngineSubsystem instead. It is created during UEngine::Init, or when its module loads later
+ * (for example a Game Feature plugin), and InitializeDependency makes the registry initialize first.
  *
  * Registration guards enforce that:
  * - The class implements ISGDynamicTextAssetProvider
  * - The class is NOT derived from AActor or UActorComponent
  *
- * Usage:
- *   USGDynamicTextAssetRegistry::GetChecked().RegisterDynamicTextAssetClass(UMyDynamicTextAsset::StaticClass());
+ * Usage (in the consumer module's UEngineSubsystem):
+ *   void UMyDTARegistration::Initialize(FSubsystemCollectionBase& Collection)
+ *   {
+ *       Super::Initialize(Collection);
+ *       if (USGDynamicTextAssetRegistry* registry = Collection.InitializeDependency<USGDynamicTextAssetRegistry>())
+ *       {
+ *           registry->RegisterDynamicTextAssetClass(UMyIndependentRoot::StaticClass());
+ *   #if WITH_EDITOR
+ *           // Temporary: registration does not sync type manifests yet, so assign type IDs now
+ *           registry->SyncManifests();
+ *   #endif
+ *       }
+ *   }
+ *
+ *   void UMyDTARegistration::Deinitialize()
+ *   {
+ *       if (USGDynamicTextAssetRegistry* registry = USGDynamicTextAssetRegistry::Get())
+ *       {
+ *           registry->UnregisterDynamicTextAssetClass(UMyIndependentRoot::StaticClass());
+ *       }
+ *       Super::Deinitialize();
+ *   }
  */
 UCLASS(NotBlueprintType, NotBlueprintable, ClassGroup = "Start Games")
 class SGDYNAMICTEXTASSETSRUNTIME_API USGDynamicTextAssetRegistry : public UEngineSubsystem
@@ -42,8 +68,20 @@ class SGDYNAMICTEXTASSETSRUNTIME_API USGDynamicTextAssetRegistry : public UEngin
     GENERATED_BODY()
 public:
 
-    /** Gets the singleton instance of the registry */
+    /**
+     * Gets the singleton instance of the registry.
+     * Returns nullptr before UEngine::Init creates engine subsystems (for example when called from StartupModule).
+     */
     static USGDynamicTextAssetRegistry* Get();
+
+    /**
+     * Gets the singleton instance of the registry and asserts that it exists.
+     *
+     * @warning Never call this before engine init, such as from a PreDefault, Default or PostDefault
+     * module's StartupModule. The registry does not exist yet at that point and this asserts
+     * (or dereferences null where checks are compiled out). Register classes from a
+     * UEngineSubsystem::Initialize that calls Collection.InitializeDependency<USGDynamicTextAssetRegistry>().
+     */
     static USGDynamicTextAssetRegistry& GetChecked();
 
     // USubsystem overrides
@@ -153,6 +191,24 @@ public:
     UClass* ResolveClassForTypeId(const FSGDynamicTextAssetTypeId& TypeId) const;
 
     /**
+     * Resolves a file's class using its TypeId first, then an exact short-name match
+     * among the requested base class and its loaded descendants.
+     *
+     * CandidateClasses must contain the requested base class and its loaded descendants.
+     * Classes outside that hierarchy, ambiguous short-name matches, abstract classes,
+     * newer-version classes, and deprecated classes are rejected.
+     *
+     * @param FileInfo Class metadata extracted from the dynamic text asset file
+     * @param RequiredBaseClass The required base class for the resolved class
+     * @param CandidateClasses The precomputed base-class hierarchy to search by name
+     * @return The resolved concrete class, or nullptr if resolution fails
+     */
+    UClass* ResolveClassForFileInfo(
+        const FSGDynamicTextAssetFileInfo& FileInfo,
+        const UClass* RequiredBaseClass,
+        const TArray<UClass*>& CandidateClasses) const;
+
+    /**
      * Returns the type manifest for a registered root base class.
      *
      * @param RootClass A class previously registered via RegisterDynamicTextAssetClass
@@ -165,6 +221,7 @@ public:
      * For each registered root class: loads the manifest from disk (or creates a new one),
      * walks all descendants via reflection, assigns type IDs to new classes,
      * saves if changed, and rebuilds the TypeId/Class lookup maps.
+     * Editor-only operation. In cooked builds, this is a no-op and leaves registry state unchanged.
      */
     void SyncManifests();
 

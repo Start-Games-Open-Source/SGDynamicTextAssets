@@ -47,7 +47,7 @@ This is **not** a UInterface. It uses standard C++ polymorphism with `TSharedPtr
 
 ### Serializer Type IDs
 
-IDs must be globally unique. Duplicate registration is a fatal error.
+IDs must be globally unique. An invalid or duplicate ID is rejected with an Error log and a false return from `RegisterSerializer<T>()`; duplicate diagnostics include the ID and both serializer format names.
 
 | Range | Usage |
 |-------|-------|
@@ -182,8 +182,10 @@ void FMyModule::ShutdownModule()
 `RegisterSerializer<T>()` internally:
 1. Creates a `TSharedRef<T>` instance
 2. Extracts its file extension and TypeId
-3. Checks for TypeId collision (fatal error if duplicate)
+3. Rejects an invalid TypeId or collision with an Error log and false return, without changing either registry map
 4. Stores in both `REGISTERED_SERIALIZERS` (by extension) and `REGISTERED_SERIALIZERS_BY_ID` (by TypeId)
+
+When a serializer replaces another serializer under the same extension, the displaced serializer's TypeId mapping is removed if it still points to that instance. The extension and TypeId maps therefore stay consistent after an overwrite.
 
 ## File Information
 

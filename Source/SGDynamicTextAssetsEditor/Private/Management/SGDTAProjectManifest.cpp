@@ -155,8 +155,9 @@ bool FSGDTAProjectManifest::LoadFromFile(const FString& FilePath)
 		}
 	}
 
-	// Format versions
+	// Format versions. Loaded aggregates carry no per-file identity, so any tracked contributions are dropped with them.
 	FormatVersionsBySerializerId.Empty();
+	ContributionsByFilePath.Empty();
 	const TSharedPtr<FJsonObject>* formatVersionsPtr;
 	if (rootObject->TryGetObjectField(TEXT("formatVersions"), formatVersionsPtr) && formatVersionsPtr->IsValid())
 	{
@@ -271,6 +272,50 @@ FString FSGDTAProjectManifest::MakeRelativePath(const FString& AbsolutePath)
 	return relativePath;
 }
 
+void FSGDTAProjectManifest::RecordFileVersion(const FString& FilePath, const FSGDTASerializerFormat& SerializerFormat, const FSGDynamicTextAssetVersion& FileFormatVersion)
+{
+	RecordFileVersionIfChanged(FilePath, SerializerFormat, FileFormatVersion);
+}
+
+bool FSGDTAProjectManifest::RecordFileVersionIfChanged(const FString& FilePath, const FSGDTASerializerFormat& SerializerFormat, const FSGDynamicTextAssetVersion& FileFormatVersion)
+{
+	if (!SerializerFormat.IsValid())
+	{
+		return false;
+	}
+	if (FilePath.IsEmpty())
+	{
+		UE_LOG(LogSGDynamicTextAssetsEditor, Warning,
+			TEXT("FSGDTAProjectManifest::RecordFileVersion: Empty FilePath for Format(%s) Version(%s); contribution not recorded"),
+			*SerializerFormat.ToString(), *FileFormatVersion.ToString());
+		return false;
+	}
+
+	const FTrackedFilePathKey pathKey(NormalizeTrackedFilePath(FilePath));
+
+	if (FSGDTAFileVersionContribution* existing = ContributionsByFilePath.Find(pathKey))
+	{
+		// Identical contribution: leave the aggregates (and their map order) untouched so the
+		// saved manifest stays byte-identical
+		if (existing->SerializerFormat == SerializerFormat 
+			&& existing->FileFormatVersion == FileFormatVersion)
+		{
+			return false;
+		}
+
+		Internal_RemoveContribution(*existing);
+		existing->SerializerFormat = SerializerFormat;
+		existing->FileFormatVersion = FileFormatVersion;
+	}
+	else
+	{
+		ContributionsByFilePath.Add(pathKey, { SerializerFormat, FileFormatVersion });
+	}
+
+	Internal_AddContribution(SerializerFormat, FileFormatVersion);
+	return true;
+}
+
 void FSGDTAProjectManifest::RecordFileVersion(const FSGDTASerializerFormat& SerializerFormat, const FSGDynamicTextAssetVersion& FileFormatVersion)
 {
 	if (!SerializerFormat.IsValid())
@@ -278,6 +323,80 @@ void FSGDTAProjectManifest::RecordFileVersion(const FSGDTASerializerFormat& Seri
 		return;
 	}
 
+	Internal_AddContribution(SerializerFormat, FileFormatVersion);
+}
+
+FString FSGDTAProjectManifest::NormalizeTrackedFilePath(const FString& FilePath)
+{
+	FString fullPath = FPaths::ConvertRelativePathToFull(FilePath);
+	FPaths::NormalizeFilename(fullPath);
+	const bool bNetworkPath = fullPath.StartsWith(TEXT("//"));
+	FPaths::RemoveDuplicateSlashes(fullPath);
+	if (bNetworkPath)
+	{
+		fullPath.InsertAt(0, TEXT('/'));
+	}
+#if PLATFORM_WINDOWS
+	// Match FPaths::IsSamePath: Windows paths compare without case sensitivity.
+	fullPath.ToLowerInline();
+#endif
+	return fullPath;
+}
+
+bool FSGDTAProjectManifest::RenameTrackedFile(const FString& OldFilePath, const FString& NewFilePath)
+{
+	if (OldFilePath.IsEmpty() || NewFilePath.IsEmpty())
+	{
+		return false;
+	}
+
+	const FTrackedFilePathKey oldKey(NormalizeTrackedFilePath(OldFilePath));
+	const FTrackedFilePathKey newKey(NormalizeTrackedFilePath(NewFilePath));
+
+	// Canonical keys follow FPaths::IsSamePath case rules, so an equivalent path maps to the same entry.
+	if (oldKey == newKey)
+	{
+		return ContributionsByFilePath.Contains(oldKey);
+	}
+
+	FSGDTAFileVersionContribution contribution;
+	if (!ContributionsByFilePath.RemoveAndCopyValue(oldKey, contribution))
+	{
+		return false;
+	}
+
+	if (ContributionsByFilePath.Contains(newKey))
+	{
+		Internal_RemoveContribution(contribution);
+	}
+	else
+	{
+		ContributionsByFilePath.Add(newKey, contribution);
+	}
+
+	return true;
+}
+
+bool FSGDTAProjectManifest::RemoveTrackedFile(const FString& FilePath)
+{
+	if (FilePath.IsEmpty())
+	{
+		return false;
+	}
+
+	const FTrackedFilePathKey pathKey(NormalizeTrackedFilePath(FilePath));
+	FSGDTAFileVersionContribution contribution;
+	if (!ContributionsByFilePath.RemoveAndCopyValue(pathKey, contribution))
+	{
+		return false;
+	}
+
+	Internal_RemoveContribution(contribution);
+	return true;
+}
+
+void FSGDTAProjectManifest::Internal_AddContribution(const FSGDTASerializerFormat& SerializerFormat, const FSGDynamicTextAssetVersion& FileFormatVersion)
+{
 	FSGDTASerializerFormatVersionInfo& info = FormatVersionsBySerializerId.FindOrAdd(SerializerFormat);
 
 	// Initialize if new entry
@@ -317,6 +436,60 @@ void FSGDTAProjectManifest::RecordFileVersion(const FSGDTASerializerFormat& Seri
 	count++;
 }
 
+void FSGDTAProjectManifest::Internal_RemoveContribution(const FSGDTAFileVersionContribution& Contribution)
+{
+	FSGDTASerializerFormatVersionInfo* info = FormatVersionsBySerializerId.Find(Contribution.SerializerFormat);
+	if (!info)
+	{
+		return;
+	}
+
+	const FString versionKey = Contribution.FileFormatVersion.ToString();
+	int32* count = info->CountByVersion.Find(versionKey);
+	if (ensureMsgf(count, TEXT("FSGDTAProjectManifest::Internal_RemoveContribution: Missing bucket Version(%s) for a tracked contribution"), *versionKey))
+	{
+		(*count)--;
+		if (*count <= 0)
+		{
+			info->CountByVersion.Remove(versionKey);
+		}
+	}
+
+	info->TotalFileCount = FMath::Max(0, info->TotalFileCount - 1);
+
+	if (info->TotalFileCount == 0 || info->CountByVersion.IsEmpty())
+	{
+		FormatVersionsBySerializerId.Remove(Contribution.SerializerFormat);
+		return;
+	}
+
+	Internal_RecomputeVersionBounds(*info);
+}
+
+void FSGDTAProjectManifest::Internal_RecomputeVersionBounds(FSGDTASerializerFormatVersionInfo& Info)
+{
+	bool bHasBounds = false;
+	for (const TPair<FString, int32>& pair : Info.CountByVersion)
+	{
+		const FSGDynamicTextAssetVersion version = FSGDynamicTextAssetVersion::ParseFromString(pair.Key);
+		if (!bHasBounds)
+		{
+			Info.HighestFound = version;
+			Info.LowestFound = version;
+			bHasBounds = true;
+			continue;
+		}
+		if (version > Info.HighestFound)
+		{
+			Info.HighestFound = version;
+		}
+		if (version < Info.LowestFound)
+		{
+			Info.LowestFound = version;
+		}
+	}
+}
+
 void FSGDTAProjectManifest::PopulateCurrentSerializerVersions()
 {
 	for (TPair<FSGDTASerializerFormat, FSGDTASerializerFormatVersionInfo>& pair : FormatVersionsBySerializerId)
@@ -344,6 +517,7 @@ const TMap<FSGDTASerializerFormat, FSGDTASerializerFormatVersionInfo>& FSGDTAPro
 void FSGDTAProjectManifest::ResetFormatVersionData()
 {
 	FormatVersionsBySerializerId.Empty();
+	ContributionsByFilePath.Empty();
 	bFormatVersionsDirty = true;
 }
 

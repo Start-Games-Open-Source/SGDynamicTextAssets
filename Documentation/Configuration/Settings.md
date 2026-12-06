@@ -56,8 +56,8 @@ A `UDeveloperSettings` subclass (`Config = "Game"`) that appears in Project Sett
 | `DefaultCompressionMethod` | `ESGDynamicTextAssetCompressionMethod` | `Zlib` | Compression method for binary cooking |
 | `CustomCompressionName` | `FName` | `NAME_None` | FName of a custom compression format. Only editable when `DefaultCompressionMethod` is `Custom`. |
 | `bStripUserFacingIdFromCookedManifest` | `uint8 : 1` | `false` | When enabled, UserFacingId is omitted from the cook manifest. Reduces manifest size by removing debug IDs. |
-| `bCleanCookedDirectoryBeforeCook` | `uint8 : 1` | `true` | Deletes all files in the cooked directory before cooking. Prevents stale `.dta.bin` files from deleted assets. |
-| `bDeleteCookedAssetsAfterPackaging` | `uint8 : 1` | `true` | Deletes cooked `.dta.bin` files after packaging completes. Prevents generated files from cluttering the Content Browser. |
+| `bCleanCookedDirectoryBeforeCook` | `uint8 : 1` | `true` | After every source file passes validation, deletes root-level `.dta.bin` files and the entire `_Generated/` directory in the output directory being cooked into. Prevents stale `.dta.bin` files from deleted assets. A class-filtered cook (the cook commandlet's `-class`) never deletes the whole output; it deletes only the stale `.dta.bin` files of that class (see [Class-Filtered Cooks](../Serialization/CookPipeline.md#class-filtered-cooks)). |
+| `bDeleteCookedAssetsAfterPackaging` | `uint8 : 1` | `true` | Deletes root-level `.dta.bin` files and the entire `_Generated/` directory after packaging completes. Prevents generated files from cluttering the Content Browser. |
 
 ### Accessing Settings
 
@@ -108,7 +108,7 @@ The `bDeleteCookedAssetsAfterPackaging` setting controls whether cooked binary f
 bDeleteCookedAssetsAfterPackaging=True
 ```
 
-When enabled (default), the UAT handler `SGDynamicTextAssetsPostPackageCleanup` deletes `.dta.bin` files, `dta_manifest.bin`, and `_TypeManifests/` contents after they have been staged into the pak. See [Cook Pipeline](../Serialization/CookPipeline.md) for details.
+When enabled (default), the UAT handler `SGDynamicTextAssetsPostPackageCleanup` deletes root-level `.dta.bin` files and the entire `_Generated/` directory after they have been staged into the pak. See [Cook Pipeline](../Serialization/CookPipeline.md) for details.
 
 ## Source Control Guidance
 
@@ -116,9 +116,9 @@ When enabled (default), the UAT handler `SGDynamicTextAssetsPostPackageCleanup` 
 
 ```gitignore
 # SGDynamicTextAssets generated files
-Content/SGDynamicTextAssetsCooked/
+Content/_SGDynamicTextAssetsCooked/
 ```
 
-The `Content/SGDynamicTextAssetsCooked/` directory contains generated binary artifacts that should not be committed to source control. The `_TypeManifests/` directory within `Content/SGDynamicTextAssets/` contains auto-generated manifest files that **should** be committed, as they provide stable TypeId mappings across team members.
+The `Content/_SGDynamicTextAssetsCooked/` directory contains generated binary artifacts that should not be committed to source control. Source type manifests are stored at `Content/_SGDynamicTextAssets/TypeManifests/{RootClassName}_TypeManifest.json` and **should** be committed, as they provide stable TypeId mappings across team members.
 
 [Back to Table of Contents](../TableOfContents.md)

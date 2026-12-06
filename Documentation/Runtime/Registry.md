@@ -15,29 +15,97 @@ class USGDynamicTextAssetRegistry : public UEngineSubsystem
 ### Accessing the Registry
 
 ```cpp
-// May return nullptr
+// May return nullptr: before UEngine::Init creates engine subsystems (for example from StartupModule)
 USGDynamicTextAssetRegistry* Registry = USGDynamicTextAssetRegistry::Get();
 
-// Asserts if null
+// Asserts if null. Never call it from StartupModule (see Registering Classes below)
 USGDynamicTextAssetRegistry& Registry = USGDynamicTextAssetRegistry::GetChecked();
 ```
 
 ## Registering Classes
 
-Register your base dynamic text asset classes during module startup. 
-Child classes are discovered automatically via Unreal's reflection system.
+**Subclasses of `USGDynamicTextAsset` never need registration.** The registry registers `USGDynamicTextAsset` in its own `Initialize`, and every class that extends it, directly or indirectly, is discovered automatically via Unreal's reflection system. For example, `UWeaponData : public USGDynamicTextAsset` and `USwordData : public UWeaponData` need no registration at all.
+
+Register a class only when it is an **independent root**: a `UObject` that implements `ISGDynamicTextAssetProvider` directly instead of extending `USGDynamicTextAsset`. Register only the root. Its subclasses are discovered through reflection the same way.
 
 ```cpp
-void FMyGameModule::StartupModule()
+// QuestData.h: an independent root that implements the provider interface directly
+UCLASS()
+class MYGAME_API UQuestData : public UObject, public ISGDynamicTextAssetProvider
 {
-    USGDynamicTextAssetRegistry::GetChecked().RegisterDynamicTextAssetClass(UWeaponData::StaticClass());
-    USGDynamicTextAssetRegistry::GetChecked().RegisterDynamicTextAssetClass(UQuestData::StaticClass());
+    GENERATED_BODY()
+    // Implement every ISGDynamicTextAssetProvider function here
+};
+```
+
+### Register from a UEngineSubsystem, Not StartupModule
+
+Add a small `UEngineSubsystem` to the module that owns the root class:
+
+```cpp
+// MyGameDTARegistration.h
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Subsystems/EngineSubsystem.h"
+#include "MyGameDTARegistration.generated.h"
+
+/** Registers this module's independent dynamic text asset roots once the registry exists. */
+UCLASS()
+class UMyGameDTARegistration : public UEngineSubsystem
+{
+    GENERATED_BODY()
+public:
+
+    // USubsystem overrides
+    virtual void Initialize(FSubsystemCollectionBase& Collection) override;
+    virtual void Deinitialize() override;
+    // ~USubsystem overrides
+};
+```
+
+```cpp
+// MyGameDTARegistration.cpp
+#include "MyGameDTARegistration.h"
+
+#include "Management/SGDynamicTextAssetRegistry.h"
+#include "QuestData.h"
+
+void UMyGameDTARegistration::Initialize(FSubsystemCollectionBase& Collection)
+{
+    Super::Initialize(Collection);
+
+    // Makes sure the registry has finished its own Initialize before this runs
+    if (USGDynamicTextAssetRegistry* registry = Collection.InitializeDependency<USGDynamicTextAssetRegistry>())
+    {
+        registry->RegisterDynamicTextAssetClass(UQuestData::StaticClass());
+
+#if WITH_EDITOR
+        // Temporary: registration does not sync type manifests yet, so assign type IDs now
+        registry->SyncManifests();
+#endif
+    }
+}
+
+void UMyGameDTARegistration::Deinitialize()
+{
+    // Null-checked Get() instead of GetChecked() so teardown never asserts
+    if (USGDynamicTextAssetRegistry* registry = USGDynamicTextAssetRegistry::Get())
+    {
+        registry->UnregisterDynamicTextAssetClass(UQuestData::StaticClass());
+    }
+
+    Super::Deinitialize();
 }
 ```
 
-Only register the **base** classes in each hierarchy. 
-For example, if `USwordData` extends `UWeaponData`, registering `UWeaponData` is sufficient. 
-`USwordData` will be found via reflection.
+**Why not `StartupModule`?** Modules in the `PreDefault`, `Default` and `PostDefault` loading phases run `StartupModule` before `GEngine` exists. Engine subsystems, including this registry, are only created later in `UEngine::Init`, so `GetChecked()` asserts there and the editor, game or cook crashes on launch. A `UEngineSubsystem` is created during `UEngine::Init`, or when its module loads later (for example a Game Feature plugin), and `InitializeDependency` makes the registry initialize first. Engine subsystems are created automatically, so the subsystem needs no other setup.
+
+**Why the `SyncManifests()` call (temporary):** registering a class does not assign type IDs. The registry only syncs type manifests in its own `Initialize`, which has already run by the time your subsystem registers the class. Without the call, the new root gets no type IDs in the editor and the cook does not stage its type manifest. The call is editor-only. In cooked builds it is a no-op, because packaged builds load cooked manifests instead. This step will be dropped from the guidance once registration syncs manifests itself.
+
+**Serializers are different.** `FSGDynamicTextAssetFileManager::RegisterSerializer<T>()` only touches static maps and never needs the registry object, so serializer registration is safe in `StartupModule` at any loading phase. See [Serializer Interface](../Serialization/SerializerInterface.md#registration-pattern). Only class registration has to wait for the registry.
+
+### Registration API
 
 ```cpp
 bool RegisterDynamicTextAssetClass(UClass* DynamicTextAssetClass);
@@ -149,7 +217,7 @@ void LoadCookedManifests();
 static FString GetRootClassManifestFilePath(const UClass* RootClass);
 ```
 
-`SyncManifests()` is called during `Initialize()` in editor builds. It walks all descendants of each registered root class via reflection, assigns type IDs to new classes, and saves the manifest if it changed. In packaged builds, `LoadCookedManifests()` loads pre-baked manifests from the `_TypeManifests/` cooked directory instead.
+`SyncManifests()` is called during `Initialize()` in editor builds. It walks all descendants of each registered root class via reflection, assigns type IDs to new classes, and saves the manifest if it changed. It is editor-only and returns without changing registry state in cooked builds. In packaged builds, `LoadCookedManifests()` loads pre-baked manifests from the `_TypeManifests/` cooked directory instead.
 
 See [Type Manifest System](../Advanced/TypeManifestSystem.md) for full details.
 

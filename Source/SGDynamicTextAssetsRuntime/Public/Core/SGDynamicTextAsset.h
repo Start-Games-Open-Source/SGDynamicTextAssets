@@ -29,7 +29,7 @@
  * - Override ValidateDynamicTextAsset() for custom validation rules
  * - Override MigrateFromVersion() for handling breaking changes
  *
- * Registered as a Dynamic Text Asset base type within FSGDynamicTextAssetsRuntimeModule::StartupModule
+ * Registered as a Dynamic Text Asset base type within USGDynamicTextAssetRegistry::Initialize, so subclasses need no registration.
  *
  * Abstract ISGDynamicTextAssetProvider's are registered but won't show up in the dynamic text asset browser since they can't be instanced.
  * The dynamic text asset browser will only show registered Instantiable Dynamic Text Assets and root dynamic text asset type's.

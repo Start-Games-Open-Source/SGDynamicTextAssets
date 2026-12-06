@@ -9,7 +9,7 @@ The cook manifest (`dta_manifest.bin`) maps IDs to class names, asset type IDs, 
 ## File Location
 
 ```
-Content/SGDynamicTextAssetsCooked/_Generated/dta_manifest.bin
+Content/_SGDynamicTextAssetsCooked/_Generated/dta_manifest.bin
 ```
 
 ## Binary Format
@@ -32,7 +32,7 @@ Struct: `FSGDynamicTextAssetCookManifestBinaryHeader` (packed, `#pragma pack(pus
 
 ### Entries (40 bytes each)
 
-Immediately following the header, `EntryCount` entries are written sequentially:
+Immediately following the header, `EntryCount` entries are written sequentially, sorted by asset ID rather than in the order they were added. The same set of entries therefore always produces a byte-identical file with the same content hash. The order is ascending `FGuid` order: the A, B, C and D components are compared as unsigned 32-bit integers. This matches the order of the hyphenated ID strings and of the cooked `.dta.bin` file names, not the order of the raw little-endian bytes:
 
 ```
 Offset  Size  Field
@@ -145,9 +145,12 @@ Server-provided assets bypass the cook manifest entirely. The subsystem resolves
 
 The manifest is lazy-loaded at runtime via `FSGDynamicTextAssetFileManager::GetCookManifest()`. It is used by:
 
-- `FindFileForId()`: O(1) lookup to build the binary file path from an ID.
-- `FindAllFilesForClass()`: Class-based filtering without scanning the file system.
+- `FindAllFilesForClass()`: Class-based filtering of cooked binaries.
 - `ExtractFileInfoFromFile()`: Quick file info access without decompressing binaries.
+
+In packaged builds, `FindFileForId()` does not consult the manifest. It builds the binary path from the ID with `BuildBinaryFilePath()` and checks `FileExists()`.
+
+In packaged builds, class queries require a loaded cook manifest and do not fall back to scanning the source folder. If the manifest is unavailable but cooked binaries exist, `FindAllFilesForClass()` returns an empty result and logs an Error naming the class and expected manifest path. If no cooked binaries exist, it returns empty without an Error.
 
 In editor builds, `GetCookManifest()` returns `nullptr`: the editor uses direct file system scanning instead.
 

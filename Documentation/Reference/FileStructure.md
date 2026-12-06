@@ -7,6 +7,9 @@
 ```
 SGDynamicTextAssets/
   SGDynamicTextAssets.uplugin                # Plugin descriptor
+  Config/
+    Engine.ini                               # Adds SGDynamicTextAssetCook to [AssetRegistry] CommandletsUsingAR (see Commandlets.md)
+    Game.ini                                 # Stages _SGDynamicTextAssetsCooked via DirectoriesToAlwaysStageAsUFS (see CookPipeline.md)
   Documentation/                             # This documentation
   Resources/
     Icon128.png                              # Plugin icon
@@ -163,6 +166,11 @@ SGDynamicTextAssets/
           SGDTASourceControl.cpp
         Widgets/
           SSGDTAClassPicker.cpp
+
+    SGDynamicTextAssetsTests/                # Editor-only automation module
+      SGDynamicTextAssetsTests.Build.cs
+      Private/
+        SGDynamicTextAssetsTestsModule.cpp
         Tests/
           SGDynamicTextAssetUnitTest.h           # Minimal concrete subclass for testing
           SGDTAXmlUnitTest.h         # Base test class for XML serializer tests
@@ -176,11 +184,15 @@ SGDynamicTextAssets/
           SGDTAYamlSerializerTests.cpp
           SGDTAFileManagerTests.cpp
           SGDTACookManifestTests.cpp
+          SGDTACookGateTests.cpp
+          SGDTACookUtilsTests.cpp
           SGDTAStaticsTests.cpp
           SGDTATypeIdTests.cpp
           SGDTATypeManifestTests.cpp
           SGDTATypeRegistryTests.cpp
           SGDTAProviderTests.cpp
+          SGDTARegistryRegistrationTests.cpp
+          SGDTASubsystemClassResolutionTests.cpp
           SGDTAHardReferenceTests.cpp
           SGDTASerializerRegistryTests.cpp
           SGDTAServerNullInterfaceTests.cpp
@@ -223,6 +235,8 @@ SGDynamicTextAssetsRuntime           |
                     SGDynamicTextAssetsEditor
 ```
 
+The Editor-only `SGDynamicTextAssetsTests` module depends on both plugin modules. Neither depends on the test module.
+
 ### SGDynamicTextAssetsRuntime Dependencies
 
 | Dependency | Purpose |
@@ -264,13 +278,17 @@ Example: `Content/SGDynamicTextAssets/WeaponData/excalibur.dta.json`
 ### Cooked (Packaged Builds)
 
 ```
-{ProjectContent}/SGDynamicTextAssetsCooked/
+{ProjectContent}/_SGDynamicTextAssetsCooked/
   {GUID}.dta.bin
-  dta_manifest.bin
+  _Generated/
+    dta_manifest.bin
+    DTA_{FrameworkKey}_Extenders.dta.bin
+    _TypeManifests/
+      {RootTypeId}.json
 ```
 
-Example: `Content/SGDynamicTextAssetsCooked/A1B2C3D4-E5F6-7890-ABCD-EF1234567890.dta.bin`
+Example: `Content/_SGDynamicTextAssetsCooked/A1B2C3D4-E5F6-7890-ABCD-EF1234567890.dta.bin`
 
-> **Source Control:** This directory contains generated artifacts and should be excluded from source control. Add `Content/SGDynamicTextAssetsCooked/` to your project's `.gitignore`. See [Cook Pipeline](../Serialization/CookPipeline.md#source-control) for details.
+> **Source Control:** This directory contains generated artifacts and should be excluded from source control. Add `Content/_SGDynamicTextAssetsCooked/` to your project's `.gitignore`. See [Cook Pipeline](../Serialization/CookPipeline.md#source-control) for details.
 
 [Back to Table of Contents](../TableOfContents.md)

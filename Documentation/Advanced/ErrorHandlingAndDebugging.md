@@ -108,8 +108,9 @@ Verbose mode logs cache hits, async pipeline steps, and serializer routing decis
 | `Provider already in cache: id(...)` | Duplicate cache insertion attempted |
 | `Loaded dynamic text asset has validation errors: ...` | Validation found issues (object still cached) |
 | `Migration succeeded but failed to re-save FilePath(...)` | File write failed after successful migration |
-| `Async load callback: subsystem no longer valid` | Subsystem was destroyed before async callback fired |
+| `Async load callback: subsystem no longer valid` | Subsystem became invalid before the by-file or found-file by-Id continuation; a bound callback receives an empty provider and `false` |
 | `Could not extract class name from FilePath(...)` | Metadata extraction failed during batch load |
+| `LoadAllDynamicTextAssetsOfClass: Skipping file with unresolved or invalid class FilePath(...) TypeId(...) ClassName(...)` | Batch loading could not resolve a concrete class within the requested hierarchy; the file was skipped and not cached |
 
 ### Info (Log)
 
@@ -143,6 +144,11 @@ bool bLoading = Subsystem->IsAsyncLoadInProgress();
 // How many?
 int32 Pending = Subsystem->GetPendingAsyncLoadCount();
 ```
+
+A by-Id class-resolution failure decrements the pending count before its failure
+callback. It does not leave a load permanently in progress. The internal loader also
+decrements before deserialization and caching, so use the callback to consume a
+specific result rather than treating a zero count as proof that caching has finished.
 
 ### Batch Validation
 

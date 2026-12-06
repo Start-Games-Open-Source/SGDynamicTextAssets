@@ -9,6 +9,7 @@
 #include "Browser/SSGDTATypeTree.h"
 #include "Core/SGDynamicTextAssetId.h"
 #include "Editor/SGDTAEditorToolkit.h"
+#include "Utilities/SGDTAEditorStatics.h"
 #include "Management/SGDTAFileManager.h"
 #include "Statics/SGDTAConstants.h"
 #include "Management/SGDynamicTextAssetFileInfo.h"
@@ -790,9 +791,6 @@ void SSGDynamicTextAssetBrowser::RenameSelectedDynamicTextAsset()
     {
         UE_LOG(LogSGDynamicTextAssetsEditor, Log, TEXT("Renamed dynamic text asset: %s -> %s"), *selectedItem->UserFacingId, *newFilePath);
 
-        // Notify any open editor about the rename so it updates its file path and title
-        FSGDynamicTextAssetEditorToolkit::NotifyFileRenamed(oldFilePath, newFilePath);
-
         // Refresh the tile view to reflect the rename
         RefreshTileViewForSelectedType();
     }
@@ -884,11 +882,7 @@ void SSGDynamicTextAssetBrowser::DeleteSelectedDynamicTextAssets()
             }
         }
 
-        // Close any open editor for this file before deleting
-        FSGDynamicTextAssetEditorToolkit::NotifyFileDeleted(item->FilePath);
-
-        // Delete the file
-        if (FSGDynamicTextAssetFileManager::DeleteDynamicTextAssetFile(item->FilePath))
+        if (USGDynamicTextAssetEditorStatics::DeleteDynamicTextAsset(item->FilePath))
         {
             UE_LOG(LogSGDynamicTextAssetsEditor, Log, TEXT("Deleted dynamic text asset: %s (%s)"), *item->UserFacingId, *item->FilePath);
             successCount++;
@@ -1382,12 +1376,19 @@ void SSGDynamicTextAssetBrowser::ConvertSelectedItems(const TArray<TSharedPtr<FS
         targetFormatName = targetSerializer->GetFormatName();
     }
 
-    // Count how many selected items have open editors with unsaved changes
+    // Include cached edits from closed tabs in the confirmation.
     int32 unsavedCount = 0;
     for (const TSharedPtr<FSGDTAAssetListItem>& item : Items)
     {
-        if (item.IsValid() && !item->FilePath.IsEmpty()
-            && FSGDynamicTextAssetEditorToolkit::HasOpenEditorWithUnsavedChanges(item->FilePath))
+        if (!item.IsValid())
+        {
+            continue;
+        }
+        if (item->FilePath.IsEmpty())
+        {
+            continue;
+        }
+        if (FSGDynamicTextAssetEditorToolkit::HasOpenEditorWithUnsavedChanges(item->FilePath))
         {
             unsavedCount++;
         }
@@ -1400,7 +1401,7 @@ void SSGDynamicTextAssetBrowser::ConvertSelectedItems(const TArray<TSharedPtr<FS
         if (unsavedCount > 0)
         {
             dialogMessage = FText::Format(
-                INVTEXT("Convert this file to {0} format?\n\nThe open editor has unsaved changes that will be saved first."),
+                INVTEXT("Convert this file to {0} format?\n\nUnsaved changes will be saved first."),
                 targetFormatName);
         }
         else
@@ -1415,7 +1416,7 @@ void SSGDynamicTextAssetBrowser::ConvertSelectedItems(const TArray<TSharedPtr<FS
         if (unsavedCount > 0)
         {
             dialogMessage = FText::Format(
-                INVTEXT("Convert {0} file(s) to {1} format?\n\n{2} open editor(s) have unsaved changes that will be saved first."),
+                INVTEXT("Convert {0} file(s) to {1} format?\n\n{2} file(s) have unsaved changes that will be saved first."),
                 FText::AsNumber(Items.Num()), targetFormatName, FText::AsNumber(unsavedCount));
         }
         else
@@ -1445,11 +1446,11 @@ void SSGDynamicTextAssetBrowser::ConvertSelectedItems(const TArray<TSharedPtr<FS
             continue;
         }
 
-        // Save any open editor before conversion
+        // Convert reads from disk, including when a closed tab owns the latest edits.
         if (!FSGDynamicTextAssetEditorToolkit::SaveOpenEditor(item->FilePath))
         {
             UE_LOG(LogSGDynamicTextAssetsEditor, Warning,
-                TEXT("Failed to save open editor for %s before conversion, skipping."), *item->FilePath);
+                TEXT("SSGDynamicTextAssetBrowser::ConvertSelectedItems: Failed to save FilePath(%s) before conversion, skipping."), *item->FilePath);
             failCount++;
             continue;
         }

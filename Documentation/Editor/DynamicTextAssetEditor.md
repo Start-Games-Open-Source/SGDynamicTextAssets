@@ -95,27 +95,31 @@ When source control is enabled, the toolbar adds a separate **Revision Control**
 
 When the Save button is clicked:
 
-1. **Validate**: `Native_ValidateDynamicTextAsset()` runs built-in and custom validation. Errors prevent the save.
-2. **Source control**: If source control is enabled, the file is auto-checked-out.
-3. **Serialize**: The registered serializer converts the object to its file format.
-4. **Write**: `FSGDynamicTextAssetFileManager::WriteRawFileContents()` writes to disk.
-5. **Update Raw View**: If the Raw View tab is open, its content refreshes to reflect the new file.
-6. **Mark clean**: The unsaved changes indicator is cleared.
+1. **Validate**: `Native_ValidateDynamicTextAsset()` runs built-in and custom validation. Errors prevent the save. Warnings ask whether to save anyway.
+2. **Serialize**: The registered serializer converts the object to its file format.
+3. **Migrate format**: If the file was loaded with an older file format version of the same major version, the output is upgraded to the serializer's current version. A failed migration prevents the save.
+4. **Source control check**: If source control is enabled and another user has the file checked out, a dialog explains why and the save stops.
+5. **Write**: `FSGDynamicTextAssetFileManager::WriteRawFileContents()` checks out the file when source control is enabled, then writes to disk.
+6. **Update project manifest**: The file's serializer format and file format version are recorded in the project manifest.
+7. **Update Raw View**: If the Raw View tab is open, its content refreshes to reflect the new file.
+8. **Mark clean**: The unsaved changes indicator is cleared.
+
+A failed save at any step leaves the file unchanged and keeps the edits unsaved.
 
 ## Unsaved Changes Tracking
 
 The editor implements `FNotifyHook` to detect property changes.
 When any UPROPERTY is modified through the Details panel, the editor is marked dirty.
 A visual indicator shows that unsaved changes exist.
-Closing a dirty editor prompts for confirmation.
+Closing a dirty asset tab keeps its edits in memory. Quitting Unreal Editor prompts you to save or discard pending edits from both open and closed tabs.
 
 ## File Rename Notification
 
-When a dynamic text asset is renamed through the browser, `NotifyFileRenamed()` updates the editor's internal file path reference so subsequent saves write to the correct location.
+Renaming a file in the browser also moves its unsaved edits to the new path, even if you closed the asset tab. Rename does not save those edits. Reopen the renamed file to continue editing, or save it under its new name in the shutdown dialog.
 
 ## File Deletion Notification
 
-When a dynamic text asset is deleted through the browser, `NotifyFileDeleted()` closes any open editor for that file path. This removes the entry from the `OPEN_EDITORS` deduplication map and closes the editor window, preventing stale editors with invalid file paths.
+A successful browser deletion discards any pending edits for that file and closes its asset tab if open. The shutdown dialog will not offer to save the deleted file. If deletion fails, the tab and edits are retained.
 
 ## Static Helper Methods
 
@@ -123,10 +127,10 @@ The toolkit provides several static helper methods for managing editor instances
 
 - `OpenEditor()`: Opens or focuses an editor for a given file path and class.
 - `OpenEditorForFile()`: Opens or focuses an editor, resolving the class from the file.
-- `NotifyFileRenamed()`: Updates the editor's file path after a rename operation.
-- `NotifyFileDeleted()`: Closes the editor after the file is deleted.
-- `HasOpenEditorWithUnsavedChanges()`: Checks whether an open editor for a given file has unsaved changes.
-- `SaveOpenEditor()`: Saves the contents of an open editor for a given file.
+- `NotifyFileRenamed()`: Moves the open editor or closed tab's pending edits to the destination path.
+- `NotifyFileDeleted()`: Discards pending edits and detaches the open editor after a successful delete.
+- `HasOpenEditorWithUnsavedChanges()`: Checks both open editors and the closed-tab cache for the given path.
+- `SaveOpenEditor()`: Saves pending edits for that path without reopening the tab. A failed save retains the edits and returns `false`.
 
 ## Undo/Redo
 
@@ -138,7 +142,7 @@ A static `OPEN_EDITORS` map (`TMap<FString, TWeakPtr<FSGDynamicTextAssetEditorTo
 
 - `NotifyFileRenamed()` updates the map key and tab title when a file is renamed
 - `NotifyFileDeleted()` removes the entry and closes the editor window
-- `HasOpenEditorWithUnsavedChanges()` and `SaveOpenEditor()` allow external code (like the browser) to coordinate with open editors
+- Closed tabs with unsaved edits are tracked separately in `DIRTY_OBJECT_CACHE`, not as open windows
 
 ## Editor Proxy Pattern
 

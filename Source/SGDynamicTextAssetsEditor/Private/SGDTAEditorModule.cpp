@@ -33,7 +33,6 @@
 #include "Editor.h"
 #include "SGDTAEditorLogs.h"
 #include "UObject/ICookInfo.h"
-#include "Settings/ProjectPackagingSettings.h"
 #include "HAL/FileManager.h"
 #include "Management/SGDTAFileManager.h"
 #include "Framework/Notifications/NotificationManager.h"
@@ -127,9 +126,6 @@ public:
 
         // Subscribe to ModifyCook delegate to ensure DTA soft references are included in cooked builds
         ModifyCookHandle = UE::Cook::FDelegates::ModifyCook.AddRaw(this, &FSGDynamicTextAssetsEditorModule::OnModifyCook);
-
-        // Register the cooked dynamic text assets directory for staging into packaged builds
-        RegisterCookedDirectoryForStaging();
 
         // Warn if cooked files are tracked by source control (runs after editor finishes initializing)
         FCoreDelegates::OnPostEngineInit.AddLambda([]()
@@ -354,11 +350,34 @@ private:
     /**
      * Callback invoked when the engine's cook process starts.
      * Automatically cooks all dynamic text assets to flat ID-named binary files with manifest.
-     * Errors are logged as warnings but do not fail the cook.
+     * Skipped in multi-process cook (MPCook) workers and DLC cooks (see FSGDynamicTextAssetCookUtils::ShouldRunAutomaticCook).
+     * Failures are logged at Error with every per-file reason. That fails the UE cook: the cook commandlet
+     * exits non-zero when errors were logged, and packaging stops.
      */
     void OnCookStarted(UE::Cook::ICookInfo& CookInfo)
     {
+        FString decisionReason;
+        if (!FSGDynamicTextAssetCookUtils::ShouldRunAutomaticCook(
+            CookInfo.GetProcessType(), CookInfo.GetCookType(), CookInfo.GetCookingDLC(), decisionReason))
+        {
+            if (CookInfo.GetCookingDLC() == UE::Cook::ECookingDLC::Yes)
+            {
+                UE_LOG(LogSGDynamicTextAssetsEditor, Display,
+                    TEXT("FSGDynamicTextAssetsEditorModule::OnCookStarted: Automatic Dynamic Text Asset Cook skipped for DLC(%s): %s"),
+                    *CookInfo.GetDLCName(), *decisionReason);
+            }
+            else
+            {
+                UE_LOG(LogSGDynamicTextAssetsEditor, Display,
+                    TEXT("FSGDynamicTextAssetsEditorModule::OnCookStarted: Automatic Dynamic Text Asset Cook skipped: %s"),
+                    *decisionReason);
+            }
+            return;
+        }
+
         UE_LOG(LogSGDynamicTextAssetsEditor, Log, TEXT("=== Automatic Dynamic Text Asset Cook Started ==="));
+        UE_LOG(LogSGDynamicTextAssetsEditor, Log,
+            TEXT("FSGDynamicTextAssetsEditorModule::OnCookStarted: Running: %s"), *decisionReason);
 
         FString outputDirectory = FSGDynamicTextAssetCookUtils::GetCookedOutputRootPath();
         TArray<FString> errors;
@@ -371,12 +390,13 @@ private:
         }
         else
         {
-            UE_LOG(LogSGDynamicTextAssetsEditor, Warning, TEXT("Automatic dynamic text asset cook completed with errors:"));
+            UE_LOG(LogSGDynamicTextAssetsEditor, Error,
+                TEXT("FSGDynamicTextAssetsEditorModule::OnCookStarted: Automatic dynamic text asset cook failed, ErrorCount(%d):"), errors.Num());
             for (const FString& error : errors)
             {
-                UE_LOG(LogSGDynamicTextAssetsEditor, Warning, TEXT("  - %s"), *error);
+                UE_LOG(LogSGDynamicTextAssetsEditor, Error, TEXT("  - %s"), *error);
             }
-            UE_LOG(LogSGDynamicTextAssetsEditor, Warning, TEXT("=== Automatic Dynamic Text Asset Cook Finished With Errors ==="));
+            UE_LOG(LogSGDynamicTextAssetsEditor, Error, TEXT("=== Automatic Dynamic Text Asset Cook Finished With Errors ==="));
         }
     }
 
@@ -637,50 +657,6 @@ private:
             notificationInfo.bUseThrobber = false;
             notificationInfo.Image = FAppStyle::GetBrush(TEXT("Icons.WarningWithColor"));
             FSlateNotificationManager::Get().AddNotification(notificationInfo);
-        }
-    }
-
-    /**
-     * Registers the cooked dynamic text assets directory for staging into packaged builds.
-     * Ensures _SGDynamicTextAssetsCooked is added to DirectoriesToAlwaysStageAsUFS
-     * so that .dta.bin files and dta_manifest.bin are included in the pak file.
-     */
-    void RegisterCookedDirectoryForStaging()
-    {
-        static const FString COOKED_DIRECTORY_NAME = TEXT("_SGDynamicTextAssetsCooked");
-
-        UProjectPackagingSettings* packagingSettings = GetMutableDefault<UProjectPackagingSettings>();
-        if (!packagingSettings)
-        {
-            UE_LOG(LogSGDynamicTextAssetsEditor, Warning, TEXT("Failed to get UProjectPackagingSettings - cooked dynamic text assets may not be staged"));
-            return;
-        }
-
-        // Check if already registered
-        bool bAlreadyRegistered = false;
-        for (const FDirectoryPath& directory : packagingSettings->DirectoriesToAlwaysStageAsUFS)
-        {
-            if (directory.Path.Equals(COOKED_DIRECTORY_NAME, ESearchCase::IgnoreCase))
-            {
-                bAlreadyRegistered = true;
-                break;
-            }
-        }
-
-        if (!bAlreadyRegistered)
-        {
-            FDirectoryPath newDirectory;
-            newDirectory.Path = COOKED_DIRECTORY_NAME;
-            packagingSettings->DirectoriesToAlwaysStageAsUFS.Add(newDirectory);
-
-            // Persist to DefaultGame.ini
-            packagingSettings->TryUpdateDefaultConfigFile();
-
-            UE_LOG(LogSGDynamicTextAssetsEditor, Log, TEXT("Registered '%s' for staging into packaged builds"), *COOKED_DIRECTORY_NAME);
-        }
-        else
-        {
-            UE_LOG(LogSGDynamicTextAssetsEditor, Verbose, TEXT("'%s' already registered for staging"), *COOKED_DIRECTORY_NAME);
         }
     }
 

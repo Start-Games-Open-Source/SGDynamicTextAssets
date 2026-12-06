@@ -212,6 +212,17 @@ private:
     /** Rebuilds FilteredItems from AllItems based on the current search text */
     void ApplyInstanceFilter();
 
+    /**
+     * Removes every row in AllItems at FilePath except KeptItem. A file deleted outside the browser
+     * leaves its row behind, and rename or duplicate can then write a different asset to that path.
+     * Only AllItems changes; the caller must call ApplyInstanceFilter and refresh the list view.
+     *
+     * @param FilePath The path now owned by KeptItem.
+     * @param KeptItem The row that represents the file currently at FilePath.
+     * @return The number of rows removed.
+     */
+    int32 RemoveOtherItemsAtPath(const FString& FilePath, const TSharedPtr<FSGDTAAssetListItem>& KeptItem);
+
     /** Returns the index to show in the switcher (0=empty, 1=list) */
     int32 GetContentIndex() const;
 

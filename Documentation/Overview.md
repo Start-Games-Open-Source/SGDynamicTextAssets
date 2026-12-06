@@ -43,9 +43,10 @@ The core contract is defined by the `ISGDynamicTextAssetProvider` interface. `US
 Dynamic text assets use `FSGDynamicTextAssetRef` (a lightweight `FSGDynamicTextAssetId` wrapper) for cross-references. Hard reference UPROPERTYs (`TObjectPtr<>`, `TSubclassOf<>`) are prohibited at compile time by a UHT validator. Soft references (`TSoftObjectPtr`, `TSoftClassPtr`) can be tagged with named asset bundles for selective batch loading. Objects are loaded on-demand through the subsystem and resolved lazily.
 
 ### Separation of Concerns
-The plugin is split into two modules:
+The plugin has three modules:
 - **SGDynamicTextAssetsRuntime** (`Runtime`, `PreDefault`): Core types, serialization, subsystem, file management. Ships in packaged builds.
 - **SGDynamicTextAssetsEditor** (`Editor`, `Default`): Browser, editor, reference viewer, property customizations, cook pipeline, source control. Editor-only.
+- **SGDynamicTextAssetsTests** (`Editor`, `Default`): Automation tests and fixtures for the Runtime and Editor modules. Not included in packaged games.
 
 ### Dual Versioning System
 

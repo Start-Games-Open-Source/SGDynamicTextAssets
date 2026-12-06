@@ -41,9 +41,9 @@ public:
  * Per-root-type manifest that maps type IDs to UClass soft references.
  *
  * Each root class registered via RegisterDynamicTextAssetClass() gets its own
- * manifest, stored as {RootClassName}_TypeManifest.json alongside the root's
- * content folder. The manifest tracks the full class hierarchy beneath that root,
- * assigning stable GUIDs that persist across class renames.
+ * manifest, stored at Content/_SGDynamicTextAssets/TypeManifests/
+ * {RootClassName}_TypeManifest.json. Each entry maps a GUID to a class in that hierarchy.
+ * Sync matches entries by class name; it does not migrate a renamed class or its source folder.
  *
  * Manifest JSON format:
  * {

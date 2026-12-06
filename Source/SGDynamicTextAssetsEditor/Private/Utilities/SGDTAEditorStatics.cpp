@@ -3,6 +3,7 @@
 #include "Utilities/SGDTAEditorStatics.h"
 
 #include "Core/SGDynamicTextAsset.h"
+#include "Editor/SGDTAEditorToolkit.h"
 #include "Framework/Application/SlateApplication.h"
 #include "Widgets/SWidget.h"
 #include "Management/SGDTAFileManager.h"
@@ -25,7 +26,13 @@ bool USGDynamicTextAssetEditorStatics::CreateDynamicTextAsset(TSubclassOf<USGDyn
 
 bool USGDynamicTextAssetEditorStatics::RenameDynamicTextAsset(const FString& SourceFilePath, const FString& NewUserFacingId, FString& OutNewFilePath)
 {
-	return FSGDynamicTextAssetFileManager::RenameDynamicTextAsset(SourceFilePath, NewUserFacingId, OutNewFilePath);
+	if (!FSGDynamicTextAssetFileManager::RenameDynamicTextAsset(SourceFilePath, NewUserFacingId, OutNewFilePath))
+	{
+		return false;
+	}
+
+	FSGDynamicTextAssetEditorToolkit::NotifyFileRenamed(SourceFilePath, OutNewFilePath);
+	return true;
 }
 
 bool USGDynamicTextAssetEditorStatics::DuplicateDynamicTextAsset(const FString& SourceFilePath, const FString& NewUserFacingId, FSGDynamicTextAssetId& OutNewId, FString& OutNewFilePath)
@@ -35,7 +42,13 @@ bool USGDynamicTextAssetEditorStatics::DuplicateDynamicTextAsset(const FString& 
 
 bool USGDynamicTextAssetEditorStatics::DeleteDynamicTextAsset(const FString& FilePath)
 {
-	return FSGDynamicTextAssetFileManager::DeleteDynamicTextAssetFile(FilePath);
+	if (!FSGDynamicTextAssetFileManager::DeleteDynamicTextAssetFile(FilePath))
+	{
+		return false;
+	}
+
+	FSGDynamicTextAssetEditorToolkit::NotifyFileDeleted(FilePath);
+	return true;
 }
 
 TSharedRef<FWorkspaceItem> USGDynamicTextAssetEditorStatics::GetPluginLocalWorkspaceMenuCategory()

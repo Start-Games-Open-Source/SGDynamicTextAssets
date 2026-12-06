@@ -6,6 +6,7 @@
 
 #include "Core/SGDynamicTextAssetVersion.h"
 #include "Core/SGDTASerializerFormat.h"
+#include "Misc/Crc.h"
 
 /**
  * Aggregated format version data for a single serializer type.
@@ -114,13 +115,51 @@ public:
 	// Format version tracking (absorbed from FSGDynamicTextAssetProjectInfoCache)
 
 	/**
-	 * Record a file's format version contribution.
+	 * Record a file's format version contribution, keyed by the file's normalized full path.
 	 * Called during the scan phase for each DTA file, and incrementally on file save.
 	 *
+	 * Recording a path that is already tracked replaces its earlier contribution instead of adding to it.
+	 * An identical contribution is a no-op, so repeated saves leave the aggregates unchanged.
+	 * A changed contribution moves the file between CountByVersion buckets, removes empty buckets,
+	 * and recomputes HighestFound and LowestFound from the remaining buckets.
+	 * Relative and absolute paths to the same file are treated as one file.
+	 * The per-path tracking is in-memory only and is not written to the manifest file.
+	 *
+	 * @param FilePath Path to the DTA file (relative to the process base directory, or absolute)
 	 * @param SerializerFormat The serializer format that handles this file
 	 * @param FileFormatVersion The format version found in the file
 	 */
+	void RecordFileVersion(const FString& FilePath, const FSGDTASerializerFormat& SerializerFormat, const FSGDynamicTextAssetVersion& FileFormatVersion);
+
+	/**
+	 * Record a path contribution and report whether the serialized aggregates changed.
+	 * An identical contribution returns false.
+	 */
+	bool RecordFileVersionIfChanged(const FString& FilePath, const FSGDTASerializerFormat& SerializerFormat, const FSGDynamicTextAssetVersion& FileFormatVersion);
+
+	/**
+	 * Record an untracked format version contribution. Always adds to the aggregates,
+	 * so recording the same file twice counts it twice.
+	 *
+	 * @deprecated Use the RecordFileVersion overload that takes a file path instead. Will be removed in UE 5.7.
+	 */
+	UE_DEPRECATED(5.6, "Use RecordFileVersion(const FString& FilePath, ...) overload instead. Will be removed in UE 5.7.")
 	void RecordFileVersion(const FSGDTASerializerFormat& SerializerFormat, const FSGDynamicTextAssetVersion& FileFormatVersion);
+
+	/**
+	 * Move a tracked file's contribution from its old path to its new path after a rename or format conversion.
+	 * The aggregates are unchanged, so a later RecordFileVersion for the new path replaces the moved contribution
+	 * instead of adding a second one. Untracked old paths are ignored.
+	 * If the new path is already tracked, the old path's contribution is a duplicate of the same file and is removed.
+	 *
+	 * @param OldFilePath Path the file had before the rename (relative to the process base directory, or absolute)
+	 * @param NewFilePath Path the file has after the rename (relative to the process base directory, or absolute)
+	 * @return True if the old path was tracked, meaning the new path is now tracked and the manifest may need saving
+	 */
+	bool RenameTrackedFile(const FString& OldFilePath, const FString& NewFilePath);
+
+	/** Remove a tracked file contribution by normalized path. Returns false when the path is untracked. */
+	bool RemoveTrackedFile(const FString& FilePath);
 
 	/**
 	 * Populate the CurrentSerializerVersion field for all tracked serializers
@@ -135,7 +174,7 @@ public:
 	/** Get all serializer format version infos. */
 	const TMap<FSGDTASerializerFormat, FSGDTASerializerFormatVersionInfo>& GetAllFormatVersions() const;
 
-	/** Reset all format version data. Call before a full rescan. */
+	/** Reset all format version data, including per-file path tracking. Call before a full rescan. */
 	void ResetFormatVersionData();
 
 	/** Mark the format version data as needing a rescan (e.g., after a file delete). */
@@ -145,6 +184,48 @@ public:
 	bool FormatVersionsNeedScan() const;
 
 private:
+
+	/** A single file's contribution to the format version aggregates. */
+	struct FSGDTAFileVersionContribution
+	{
+		/** The serializer format that handles the file. */
+		FSGDTASerializerFormat SerializerFormat;
+
+		/** The format version recorded for the file. */
+		FSGDynamicTextAssetVersion FileFormatVersion;
+	};
+
+	struct FTrackedFilePathKey
+	{
+		explicit FTrackedFilePathKey(FString InValue)
+			: Value(MoveTemp(InValue))
+		{
+		}
+
+		bool operator==(const FTrackedFilePathKey& Other) const
+		{
+			return Value.Equals(Other.Value, ESearchCase::CaseSensitive);
+		}
+
+		friend uint32 GetTypeHash(const FTrackedFilePathKey& Key)
+		{
+			return FCrc::StrCrc32(*Key.Value);
+		}
+
+		FString Value;
+	};
+
+	/** Convert a file path to a canonical tracking key using FPaths::IsSamePath case semantics. */
+	static FString NormalizeTrackedFilePath(const FString& FilePath);
+
+	/** Add one file's contribution to the aggregates for its serializer. */
+	void Internal_AddContribution(const FSGDTASerializerFormat& SerializerFormat, const FSGDynamicTextAssetVersion& FileFormatVersion);
+
+	/** Remove one file's contribution from the aggregates, dropping empty buckets and empty serializer entries. */
+	void Internal_RemoveContribution(const FSGDTAFileVersionContribution& Contribution);
+
+	/** Recompute HighestFound and LowestFound from the remaining CountByVersion keys. */
+	static void Internal_RecomputeVersionBounds(FSGDTASerializerFormatVersionInfo& Info);
 
 	/** Organization version from the file. 0 means pre-v1 or not loaded. */
 	int32 OrganizationVersion = 0;
@@ -157,6 +238,12 @@ private:
 
 	/** Per-serializer format version tracking. Key = SerializerFormat. */
 	TMap<FSGDTASerializerFormat, FSGDTASerializerFormatVersionInfo> FormatVersionsBySerializerId;
+
+	/**
+	 * Per-file contributions recorded since the last reset. Key = normalized full file path.
+	 * In-memory only; never serialized to the manifest file.
+	 */
+	TMap<FTrackedFilePathKey, FSGDTAFileVersionContribution> ContributionsByFilePath;
 
 	/** True if the manifest has been loaded from disk. */
 	uint8 bIsLoaded : 1 = false;

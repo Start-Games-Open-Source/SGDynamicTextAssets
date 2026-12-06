@@ -112,8 +112,8 @@ public:
     static void OpenEditorForFile(const FString& FilePath);
 
     /**
-     * Notifies any open editor that a file has been renamed.
-     * Updates internal FilePath, deduplication map key, and tab title.
+     * Moves open or cached edits to the new path and updates the provider's displayed ID.
+     * Unsaved property changes remain dirty.
      *
      * @param OldFilePath  Previous absolute file path
      * @param NewFilePath  New absolute file path
@@ -121,8 +121,8 @@ public:
     static void NotifyFileRenamed(const FString& OldFilePath, const FString& NewFilePath);
 
     /**
-     * Closes any open editor for the given file path.
-     * Removes the entry from the deduplication map and closes the editor window.
+     * Discards cached edits and detaches any open editor before closing its window.
+     * Call only after a successful delete.
      *
      * @param FilePath  Absolute file path of the deleted file
      */
@@ -139,17 +139,15 @@ public:
     static void NotifyFileReverted(const FString& FilePath);
 
     /**
-     * Returns true if there is an open editor for the given file path that has unsaved changes.
-     * Returns false if no editor is open for that path or if the editor has no unsaved changes.
+     * Returns true for unsaved edits in either a live toolkit or a closed tab's cache entry.
      *
      * @param FilePath  Absolute file path to check
      */
     static bool HasOpenEditorWithUnsavedChanges(const FString& FilePath);
 
     /**
-     * Saves the open editor for the given file path.
-     * Returns true if the save succeeded, if no editor is open (nothing to save),
-     * or if the editor has no unsaved changes. Returns false only if SaveToFile() fails.
+     * Saves live or cached edits for this path. Returns true if nothing needs saving.
+     * On failure or declined validation warnings, returns false and retains dirty edits.
      *
      * @param FilePath  Absolute file path of the editor to save
      */
@@ -182,12 +180,17 @@ public:
      *
      * This is a coarse, parameterless re-query signal: on broadcast, observers should re-run
      * HasOpenEditorWithUnsavedChanges(FilePath) for the paths they care about rather than
-     * assume a specific asset changed. Broadcast from MarkDirty(), MarkClean(), NotifyFileDeleted(),
-     * and the bulk discard/save-all paths in HandleCanCloseEditor().
+     * assume a specific asset changed. This includes path moves, deletes, successful cached saves
+     * and bulk save/discard at shutdown.
      */
     static FOnDirtyStateChanged OnDirtyStateChanged;
 
 private:
+
+#if WITH_AUTOMATION_WORKER
+    // Arrange a dirty toolkit without creating Slate windows. Tests drive the public operations.
+    friend class FSGDTADirtyEditFixture;
+#endif
 
     // FAssetEditorToolkit overrides
     virtual bool CanSaveAsset() const override;
@@ -235,6 +238,20 @@ private:
     /** SCC status cache change handler: regenerates the toolbar so Check Out re-evaluates its enablement. */
     void HandleSCCStatusChanged();
 
+    /** Adopts cached edits only when their provider identity still matches the file at FilePath. */
+    bool TryAdoptCachedDirtyEdit();
+
+    /** Focuses a registered editor only when its asset identity still matches the file at PathKey. */
+    static bool TryFocusExistingEditor(const FString& PathKey);
+
+    /**
+     * Removes cached and live editor state for a normalized path, detaching a live toolkit before close.
+     * @param PathKey Normalized absolute path key
+     * @param bLogWarning Whether discarded state should be reported as a warning
+     * @return True when cached or live editor state was discarded
+     */
+    static bool DiscardEditorStateForPath(const FString& PathKey, bool bLogWarning);
+
     /** Constructs the parent class hyperlink in the top-right corner of the editor's menu bar. */
     void ConstructParentClassHyperlink();
 
@@ -248,6 +265,14 @@ private:
      *                         Used during shutdown saves where validation is handled externally.
      */
     bool SaveToFile(bool bSkipValidation = false);
+
+    /**
+     * Saves the open or cached edit for a normalized absolute path. Returns true when nothing is pending.
+     * A failed save keeps the edit pending.
+     * @param bSkipValidation True only when the caller already validated the edit, as the shutdown dialog does.
+     *                        SaveOpenEditor passes false so validation errors and warnings still prompt.
+     */
+    static bool SavePendingEdits(const FString& PathKey, bool bSkipValidation);
 
     void MarkDirty();
     void MarkClean();
@@ -267,7 +292,7 @@ private:
 
     FReply OnCopyToClipboard(const FString& TextToCopy) const;
 
-    /** Absolute path to the JSON file being edited. */
+    /** Normalized absolute path to the file being edited, in any serializer format. Empty once a delete detaches this toolkit. */
     FString FilePath;
 
     /** The asset type ID for the file's class. */
@@ -296,7 +321,7 @@ private:
     /** Handle for the SCC status cache subscription that drives live Check Out enablement; removed in the destructor. */
     FDelegateHandle SCCStatusChangedHandle;
 
-    /** Weak references to all currently open toolkits, keyed by file path. */
+    /** Weak references to all currently open toolkits, keyed by normalized absolute path. */
     static TMap<FString, TWeakPtr<FSGDynamicTextAssetEditorToolkit>> OPEN_EDITORS;
 
     /** Entry for caching a dirty UObject when an editor tab is closed with unsaved changes. */
@@ -306,6 +331,6 @@ private:
         FSGDynamicTextAssetVersion LoadedFileFormatVersion;
     };
 
-    /** Cached dirty objects for editors that were closed with unsaved changes. Keyed by file path. */
+    /** Cached dirty objects for editors that were closed with unsaved changes. Keyed by normalized absolute path. */
     static TMap<FString, FDirtyObjectCacheEntry> DIRTY_OBJECT_CACHE;
 };

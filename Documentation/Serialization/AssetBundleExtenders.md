@@ -110,36 +110,11 @@ bool UMyCustomAssetBundleExtender::Native_PreDeserialize(
 
 No manual registration is needed. On the next editor launch, `USGDynamicTextAssetRegistry` automatically discovers, assigns an `FSGDTAClassId`, and persists the manifest. See [Serializer Extenders](SerializerExtenders.md#automatic-discovery) for details on the discovery process.
 
-### Hardcoding an Extender GUID (Advanced)
+### Deterministic Extender GUIDs
 
-> **Warning:** Hardcoding GUIDs is not recommended. The automatic discovery system generates and persists stable IDs that remain consistent across sessions. Hardcoding bypasses this system and can cause conflicts if two extenders share the same GUID. Only use this approach if you have a specific requirement for a deterministic, cross-project GUID (e.g., a shared plugin where the extender must resolve to a known ID without a manifest file present).
+Hardcoded (deterministic) extender GUIDs are not currently supported through a public API. Rely on the ID that automatic discovery generates, which persists in the manifest file and stays stable across sessions.
 
-If you need a deterministic GUID, override the manifest registration by pre-registering the extender with a known ID before automatic discovery runs. Add the following to your module's `StartupModule()`:
-
-```cpp
-void FMyModule::StartupModule()
-{
-    // Pre-register with a hardcoded GUID before automatic discovery runs.
-    // Generate this GUID once (e.g., via FGuid::NewGuid() or an online generator)
-    // and never change it.
-    static const FSGDTAClassId MY_EXTENDER_ID = FSGDTAClassId::FromString(
-        TEXT("A1B2C3D4-E5F6-7890-ABCD-EF1234567890"));
-
-    USGDynamicTextAssetRegistry* registry = GEngine->GetEngineSubsystem<USGDynamicTextAssetRegistry>();
-    if (registry)
-    {
-        TSharedPtr<FSGDTAExtenderManifest> manifest = registry->GetExtenderRegistry().GetManifest(
-            SGDynamicTextAssetConstants::ASSET_BUNDLE_EXTENDER_FRAMEWORK_KEY);
-        if (manifest.IsValid() && !manifest->FindByExtenderId(MY_EXTENDER_ID))
-        {
-            manifest->AddExtender(MY_EXTENDER_ID,
-                TSoftClassPtr<UObject>(FSoftObjectPath(UMyCustomAssetBundleExtender::StaticClass())));
-        }
-    }
-}
-```
-
-When automatic discovery runs later, it finds the class already in the manifest (matched by class name) and skips it, preserving your hardcoded ID.
+A module cannot pre-register an ID before discovery: discovery runs inside `USGDynamicTextAssetRegistry`'s own `Initialize`, before any other module can use the registry. Adding an entry to the manifest afterwards does not replace the discovered one either. The manifest de-duplicates entries only by extender ID, so the same class would end up listed twice under two IDs.
 
 ## Settings Configuration
 

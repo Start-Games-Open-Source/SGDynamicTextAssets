@@ -81,7 +81,11 @@ TScriptInterface<ISGDynamicTextAssetProvider> GetOrLoadDynamicTextAsset(
 ### LoadAllDynamicTextAssetsOfClass
 
 Scans the file system for all dynamic text assets of a given class and loads them into cache. 
-Returns the number of assets loaded.
+Returns the number of assets loaded. Classes resolve by TypeId first. Legacy class names are
+matched exactly against the requested class and its loaded descendants; unloaded classes are
+not found by this lookup. Files with unresolved, ambiguous, or
+non-instantiable classes are skipped with a warning that includes the file path, TypeId, and
+class name. Skipped files are not loaded or cached as the requested base class.
 
 ```cpp
 UFUNCTION(BlueprintCallable, Category = "Dynamic Text Asset|Loading")
@@ -115,6 +119,11 @@ void LoadDynamicTextAssetFromFileAsync(
 Loads by ID, automatically searching the file system to find the correct file. 
 An optional class hint speeds up the file search.
 
+If the file's class cannot be resolved, the pending count is decremented before the
+callback receives an empty provider and `false`. If the subsystem is no longer valid
+when the found-file continuation runs, it logs a Warning and still invokes a bound
+failure callback, matching the by-file entry point.
+
 ```cpp
 void LoadDynamicTextAssetAsync(const FSGDynamicTextAssetId& Id, const UClass* ClassHint,
     FOnDynamicTextAssetLoaded OnComplete);
@@ -129,6 +138,12 @@ bool IsAsyncLoadInProgress() const;
 UFUNCTION(BlueprintPure, Category = "Dynamic Text Asset|Loading")
 int32 GetPendingAsyncLoadCount() const;
 ```
+
+Dispatched loads release their pending count on the game thread before invoking
+completion callbacks, including class-resolution failures. The internal loader
+decrements on entry, before deserialization and caching; use the callback to consume
+the result, not a zero count alone. With no other loads pending, a completed failure
+leaves the count at zero and `IsAsyncLoadInProgress()` false.
 
 ## Cache Management
 
@@ -300,7 +315,7 @@ bool IsAsyncLoadInProgress() const { return PendingAsyncLoads.GetValue() > 0; }
 int32 GetPendingAsyncLoadCount() const { return PendingAsyncLoads.GetValue(); }
 ```
 
-The `PendingAsyncLoads` counter is an `FThreadSafeCounter` (atomic), safe to read from any thread. It is incremented before dispatching to the thread pool and decremented when the game-thread callback completes.
+The `PendingAsyncLoads` counter is an `FThreadSafeCounter` (atomic), safe to read from any thread. It is incremented before dispatching to the thread pool. The internal game-thread loader decrements on entry, before deserialization, caching, and completion callbacks. By-Id failures that bypass that loader decrement before invoking their failure callback while the subsystem is valid. Use completion callbacks, not a zero count alone, to consume a load's result.
 
 See [Async Loading and Threading](../Advanced/AsyncLoadingAndThreading.md) for the full async pipeline details.
 

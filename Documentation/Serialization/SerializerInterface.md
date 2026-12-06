@@ -72,7 +72,7 @@ Each serializer has a unique integer ID stored in binary (`.dta.bin`) file heade
 | 99 | Test | `FSGDTATestSerializer` (tests only) |
 | 100+ | Reserved | Third-party plugin serializers |
 
-Duplicate ID registration is a fatal error caught at startup.
+An invalid ID or duplicate ID is rejected with an Error log and a false return from `RegisterSerializer<T>()`; the registry remains unchanged. The duplicate diagnostic includes the ID and both serializer format names.
 
 ### Shared Key Constants
 
@@ -137,13 +137,15 @@ FSGDynamicTextAssetFileManager::UnregisterSerializer<FSGDynamicTextAssetXmlSeria
 FSGDynamicTextAssetFileManager::UnregisterSerializer<FSGDynamicTextAssetJsonSerializer>();
 ```
 
+> **Note:** Serializer registration only touches static maps on `FSGDynamicTextAssetFileManager`, so it is safe in `StartupModule()` at any loading phase. Dynamic text asset **class** registration is different: it needs the `USGDynamicTextAssetRegistry` engine subsystem, which does not exist yet during `StartupModule()`. Register classes from a `UEngineSubsystem` instead, as shown in [Registry](../Runtime/Registry.md#registering-classes).
+
 > **Note:** The reverse unregistration order is a code cleanliness convention (LIFO symmetry with startup), not a functional requirement. Each `UnregisterSerializer` call independently removes the serializer from both the extension map and TypeId map. There are no cross-serializer dependencies, so the order does not matter.
 
 `RegisterSerializer<T>()` instantiates a `TSharedRef<T>` and stores it in two maps: one keyed by file extension (case-insensitive), and one keyed by `GetSerializerTypeId()`. Registration enforces:
 - `T` must derive from `ISGDynamicTextAssetSerializer` (compile-time `static_assert`)
 - The TypeId must not be `INVALID_SERIALIZER_TYPE_ID` (0)
-- No duplicate TypeIds (fatal error at startup)
-- Duplicate extensions are allowed but log a warning (the old serializer is replaced)
+- No duplicate TypeIds (rejected with an Error log and a false return)
+- Duplicate extensions are allowed but log a warning; the displaced serializer's TypeId mapping is removed when it still points to that instance
 
 ### Looking Up Serializers
 
@@ -181,8 +183,8 @@ The JSON intermediate helpers handle all property reflection, so your serializer
 If you need to replace a built-in serializer (e.g., provide a custom JSON serializer with different formatting or validation), you can do so by unregistering the default and registering your own with the same TypeId.
 
 The registration system handles conflicts as follows:
-- **Duplicate TypeIds** are a **fatal error**. You cannot register a new serializer while the old one with the same TypeId is still registered.
-- **Duplicate extensions** are **allowed**. The old serializer is silently replaced (a warning is logged).
+- **Duplicate TypeIds** are rejected with an Error log and a false return. The diagnostic includes the TypeId and both serializer format names, and the registry is unchanged.
+- **Duplicate extensions** are allowed and log a warning. Replacing an extension with a different TypeId also removes the displaced serializer's TypeId mapping when it still points to that instance.
 
 To safely override a built-in serializer:
 

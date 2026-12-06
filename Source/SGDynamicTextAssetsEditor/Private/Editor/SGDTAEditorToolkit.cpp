@@ -59,6 +59,39 @@ TMap<FString, FSGDynamicTextAssetEditorToolkit::FDirtyObjectCacheEntry> FSGDynam
 // Coarse dirty-state refresh signal (see header). Program-lifetime static.
 FOnDirtyStateChanged FSGDynamicTextAssetEditorToolkit::OnDirtyStateChanged;
 
+static FString GetEditorPathKey(FString FilePath)
+{
+    if (FilePath.IsEmpty())
+    {
+        return FilePath;
+    }
+    FPaths::NormalizeFilename(FilePath);
+    const bool bNetworkPath = FilePath.StartsWith(TEXT("//"));
+    FPaths::RemoveDuplicateSlashes(FilePath);
+    if (bNetworkPath)
+    {
+        FilePath.InsertAt(0, TEXT('/')); // Retain the UNC prefix.
+    }
+    return FPaths::ConvertRelativePathToFull(MoveTemp(FilePath));
+}
+
+static bool DoesAssetMatchOnDiskIdentity(const FString& FilePath, UObject* Asset)
+{
+    if (!FSGDynamicTextAssetFileManager::FileExists(FilePath))
+    {
+        return true;
+    }
+
+    const FSGDynamicTextAssetFileInfo fileInfo = FSGDynamicTextAssetFileManager::ExtractFileInfoFromFile(FilePath);
+    if (!fileInfo.Id.IsValid())
+    {
+        return true;
+    }
+
+    ISGDynamicTextAssetProvider* provider = Cast<ISGDynamicTextAssetProvider>(Asset);
+    return provider && provider->GetDynamicTextAssetId() == fileInfo.Id;
+}
+
 FSGDynamicTextAssetEditorToolkit::FSGDynamicTextAssetEditorToolkit()
 {
 }
@@ -77,18 +110,31 @@ FSGDynamicTextAssetEditorToolkit::~FSGDynamicTextAssetEditorToolkit()
         SCCStatusChangedHandle.Reset();
     }
 
-    // Cache the dirty object so it survives GC until the editor is reopened or changes are discarded
-    if (!FilePath.IsEmpty() && bHasUnsavedChanges && EditedDynamicTextAssetStrong.IsValid())
-    {
-        DIRTY_OBJECT_CACHE.Add(FilePath, FDirtyObjectCacheEntry{
-            MoveTemp(EditedDynamicTextAssetStrong),
-            LoadedFileFormatVersion
-        });
-    }
-
+    // An empty path means a delete detached this toolkit, so it must not cache or unregister anything.
     if (!FilePath.IsEmpty())
     {
-        OPEN_EDITORS.Remove(FilePath);
+        // Cache the dirty object so it survives GC until the editor is reopened or changes are discarded
+        if (bHasUnsavedChanges && EditedDynamicTextAssetStrong.IsValid())
+        {
+            DIRTY_OBJECT_CACHE.Add(FilePath, FDirtyObjectCacheEntry{
+                MoveTemp(EditedDynamicTextAssetStrong),
+                LoadedFileFormatVersion
+            });
+        }
+
+        TWeakPtr<FSGDynamicTextAssetEditorToolkit>* existing = OPEN_EDITORS.Find(FilePath);
+        if (existing)
+        {
+            TSharedPtr<FSGDynamicTextAssetEditorToolkit> registeredToolkit = existing->Pin();
+            if (!registeredToolkit.IsValid())
+            {
+                OPEN_EDITORS.Remove(FilePath);
+            }
+            else if (registeredToolkit.Get() == this)
+            {
+                OPEN_EDITORS.Remove(FilePath);
+            }
+        }
     }
 
     // Note: FSGDynamicTextAssetEditorCommands are NOT unregistered here.
@@ -164,7 +210,7 @@ void FSGDynamicTextAssetEditorToolkit::PostRegenerateMenusAndToolbars()
     const FText description = serializer->GetFormatDescription();
 
     // Compute the current source control tooltip once, at build time. PostRegenerateMenusAndToolbars
-    // rebuilds this widget on every toolbar regeneration, and the STORY-017 status-cache subscription
+    // rebuilds this widget on every toolbar regeneration, and the source control status-cache subscription
     // triggers a regeneration whenever the file's source control status changes, so a build-time
     // tooltip stays current without any per-paint bound attribute. Empty means no hover text (a clean
     // file or source control disabled).
@@ -286,12 +332,63 @@ void FSGDynamicTextAssetEditorToolkit::PostRedo(bool bSuccess)
     }
 }
 
+bool FSGDynamicTextAssetEditorToolkit::DiscardEditorStateForPath(const FString& PathKey, bool bLogWarning)
+{
+    TSharedPtr<FSGDynamicTextAssetEditorToolkit> toolkit = OPEN_EDITORS.FindRef(PathKey).Pin();
+    const bool bWasCached = DIRTY_OBJECT_CACHE.Remove(PathKey) != 0;
+    OPEN_EDITORS.Remove(PathKey);
+
+    if (toolkit.IsValid())
+    {
+        // CloseWindow can defer destruction. Detach first so teardown cannot re-cache this state
+        // or unregister a replacement asset that later occupies the same path.
+        toolkit->bHasUnsavedChanges = false;
+        toolkit->FilePath.Reset();
+        toolkit->CloseWindow(EAssetEditorCloseReason::AssetUnloadingOrInvalid);
+    }
+
+    const bool bDiscardedState = toolkit.IsValid() || bWasCached;
+    if (bDiscardedState && bLogWarning)
+    {
+        UE_LOG(LogSGDynamicTextAssetsEditor, Warning,
+            TEXT("FSGDynamicTextAssetEditorToolkit::DiscardEditorStateForPath: Discarded stale state FilePath(%s)"),
+            *PathKey);
+    }
+
+    return bDiscardedState;
+}
+
+bool FSGDynamicTextAssetEditorToolkit::TryAdoptCachedDirtyEdit()
+{
+    FDirtyObjectCacheEntry* cachedEntry = DIRTY_OBJECT_CACHE.Find(FilePath);
+    if (!cachedEntry)
+    {
+        return false;
+    }
+
+    if (!DoesAssetMatchOnDiskIdentity(FilePath, cachedEntry->Object.Get()))
+    {
+        if (DiscardEditorStateForPath(FilePath, true))
+        {
+            OnDirtyStateChanged.Broadcast();
+        }
+        return false;
+    }
+
+    EditedDynamicTextAssetStrong = MoveTemp(cachedEntry->Object);
+    EditedDynamicTextAsset = EditedDynamicTextAssetStrong.Get();
+    LoadedFileFormatVersion = cachedEntry->LoadedFileFormatVersion;
+    DIRTY_OBJECT_CACHE.Remove(FilePath);
+    bHasUnsavedChanges = true;
+    return true;
+}
+
 void FSGDynamicTextAssetEditorToolkit::InitEditor(EToolkitMode::Type Mode,
     const TSharedPtr<IToolkitHost>& InitToolkitHost,
     USGDynamicTextAssetEditorProxy* Proxy)
 {
     check(Proxy);
-    FilePath = Proxy->FilePath;
+    FilePath = GetEditorPathKey(Proxy->FilePath);
     AssetTypeId = Proxy->AssetTypeId;
 
     // Create the details view
@@ -314,20 +411,13 @@ void FSGDynamicTextAssetEditorToolkit::InitEditor(EToolkitMode::Type Mode,
     DetailsView->OnFinishedChangingProperties().AddSP(
         this, &FSGDynamicTextAssetEditorToolkit::OnPropertyChanged);
 
-    // Check for a cached dirty object from a previously closed editor
-    if (FDirtyObjectCacheEntry* cachedEntry = DIRTY_OBJECT_CACHE.Find(FilePath))
+    // Reuse cached edits only when the file at this path still has the same asset identity.
+    if (TryAdoptCachedDirtyEdit())
     {
-        EditedDynamicTextAssetStrong = MoveTemp(cachedEntry->Object);
-        EditedDynamicTextAsset = EditedDynamicTextAssetStrong.Get();
-        LoadedFileFormatVersion = cachedEntry->LoadedFileFormatVersion;
-        DIRTY_OBJECT_CACHE.Remove(FilePath);
-
         if (DetailsView.IsValid())
         {
             DetailsView->SetObject(EditedDynamicTextAsset);
         }
-
-        bHasUnsavedChanges = true;
     }
     else
     {
@@ -823,17 +913,20 @@ bool FSGDynamicTextAssetEditorToolkit::LoadFromFile()
     return true;
 }
 
-bool FSGDynamicTextAssetEditorToolkit::SaveToFile(bool bSkipValidation)
+/** Writes a live or cached provider without changing ownership or dirty state on failure. */
+static bool WriteEditedAsset(const FString& FilePath, UObject* EditedDynamicTextAsset,
+    FSGDynamicTextAssetVersion& LoadedFileFormatVersion, bool bSkipValidation)
 {
     if (!EditedDynamicTextAsset)
     {
-        UE_LOG(LogSGDynamicTextAssetsEditor, Error, TEXT("Cannot save: no dynamic text asset loaded"));
+        UE_LOG(LogSGDynamicTextAssetsEditor, Error,
+            TEXT("WriteEditedAsset: Cannot save FilePath(%s), called with null EditedDynamicTextAsset"), *FilePath);
         return false;
     }
 
     if (FilePath.IsEmpty())
     {
-        UE_LOG(LogSGDynamicTextAssetsEditor, Error, TEXT("Cannot save: empty file path"));
+        UE_LOG(LogSGDynamicTextAssetsEditor, Error, TEXT("WriteEditedAsset: Cannot save, called with empty FilePath"));
         return false;
     }
 
@@ -841,8 +934,25 @@ bool FSGDynamicTextAssetEditorToolkit::SaveToFile(bool bSkipValidation)
     ISGDynamicTextAssetProvider* provider = Cast<ISGDynamicTextAssetProvider>(EditedDynamicTextAsset);
     if (!provider)
     {
-        UE_LOG(LogSGDynamicTextAssetsEditor, Error, TEXT("Cannot save: edited object does not implement ISGDynamicTextAssetProvider"));
+        UE_LOG(LogSGDynamicTextAssetsEditor, Error,
+            TEXT("WriteEditedAsset: Cannot save FilePath(%s), EditedDynamicTextAsset(%s) does not implement ISGDynamicTextAssetProvider"),
+            *FilePath, *GetNameSafe(EditedDynamicTextAsset));
         return false;
+    }
+
+    if (FSGDynamicTextAssetFileManager::FileExists(FilePath))
+    {
+        const FSGDynamicTextAssetFileInfo onDiskFileInfo = FSGDynamicTextAssetFileManager::ExtractFileInfoFromFile(FilePath);
+        if (onDiskFileInfo.Id.IsValid())
+        {
+            if (provider->GetDynamicTextAssetId() != onDiskFileInfo.Id)
+            {
+                UE_LOG(LogSGDynamicTextAssetsEditor, Error,
+                    TEXT("FSGDynamicTextAssetEditorToolkit::WriteEditedAsset: Refusing to overwrite a different asset FilePath(%s) DiskId(%s) EditedId(%s)"),
+                    *FilePath, *onDiskFileInfo.Id.ToString(), *provider->GetDynamicTextAssetId().ToString());
+                return false;
+            }
+        }
     }
 
     if (!bSkipValidation)
@@ -857,14 +967,14 @@ bool FSGDynamicTextAssetEditorToolkit::SaveToFile(bool bSkipValidation)
             for (const FSGDynamicTextAssetValidationEntry& error : validationResult.Errors)
             {
                 UE_LOG(LogSGDynamicTextAssetsEditor, Warning,
-                    TEXT("Validation error for '%s' [%s]: %s"),
+                    TEXT("WriteEditedAsset: Validation error UserFacingId(%s) PropertyPath(%s) Message(%s)"),
                     *provider->GetUserFacingId(),
                     *error.PropertyPath,
                     *error.Message.ToString());
             }
 
             UE_LOG(LogSGDynamicTextAssetsEditor, Warning,
-                TEXT("Cannot save '%s' (%s): validation failed with %d issue(s)"),
+                TEXT("WriteEditedAsset: Cannot save UserFacingId(%s) Id(%s), validation failed with IssueCount(%d)"),
                 *provider->GetUserFacingId(),
                 *provider->GetDynamicTextAssetId().ToString(),
                 validationResult.GetTotalCount());
@@ -882,7 +992,7 @@ bool FSGDynamicTextAssetEditorToolkit::SaveToFile(bool bSkipValidation)
             for (const FSGDynamicTextAssetValidationEntry& warning : validationResult.Warnings)
             {
                 UE_LOG(LogSGDynamicTextAssetsEditor, Warning,
-                    TEXT("Validation warning for '%s' [%s]: %s"),
+                    TEXT("WriteEditedAsset: Validation warning UserFacingId(%s) PropertyPath(%s) Message(%s)"),
                     *provider->GetUserFacingId(),
                     *warning.PropertyPath,
                     *warning.Message.ToString());
@@ -905,34 +1015,32 @@ bool FSGDynamicTextAssetEditorToolkit::SaveToFile(bool bSkipValidation)
 
     // Serialize via the provider interface
     FString fileOutput;
+    const TSharedPtr<ISGDynamicTextAssetSerializer> serializer = FSGDynamicTextAssetFileManager::FindSerializerForFile(FilePath);
+    if (!serializer.IsValid())
     {
-        TSharedPtr<ISGDynamicTextAssetSerializer> serializer = FSGDynamicTextAssetFileManager::FindSerializerForFile(FilePath);
-        if (!serializer.IsValid())
+        UE_LOG(LogSGDynamicTextAssetsEditor, Error, TEXT("WriteEditedAsset: No serializer found for FilePath(%s)"), *FilePath);
+        return false;
+    }
+
+    if (!serializer->SerializeProvider(provider, fileOutput))
+    {
+        UE_LOG(LogSGDynamicTextAssetsEditor, Error, TEXT("WriteEditedAsset: Failed to serialize FilePath(%s)"), *FilePath);
+        return false;
+    }
+
+    const FSGDynamicTextAssetVersion currentFormatVersion = serializer->GetFileFormatVersion();
+    const bool bSameMajor = LoadedFileFormatVersion.IsValid() && LoadedFileFormatVersion.Major == currentFormatVersion.Major;
+    if (bSameMajor && LoadedFileFormatVersion != currentFormatVersion)
+    {
+        if (!serializer->MigrateFileFormat(fileOutput, LoadedFileFormatVersion, currentFormatVersion))
         {
-            UE_LOG(LogSGDynamicTextAssetsEditor, Error, TEXT("No serializer found for: %s"), *FilePath);
+            UE_LOG(LogSGDynamicTextAssetsEditor, Error,
+                TEXT("WriteEditedAsset: Format migration failed for FilePath(%s)"), *FilePath);
             return false;
         }
-
-        if (!serializer->SerializeProvider(provider, fileOutput))
-        {
-            UE_LOG(LogSGDynamicTextAssetsEditor, Error, TEXT("Failed to serialize dynamic text asset"));
-            return false;
-        }
-
-        // Minor/patch format version auto-upgrade: if the file was loaded with an older
-        // minor/patch version (same major), call MigrateFileFormat() for any structural
-        // changes and log the upgrade. No user notification is needed for minor bumps.
-        const FSGDynamicTextAssetVersion currentFormatVersion = serializer->GetFileFormatVersion();
-        if (LoadedFileFormatVersion.IsValid()
-            && LoadedFileFormatVersion != currentFormatVersion
-            && LoadedFileFormatVersion.Major == currentFormatVersion.Major)
-        {
-            serializer->MigrateFileFormat(fileOutput, LoadedFileFormatVersion, currentFormatVersion);
-
-            UE_LOG(LogSGDynamicTextAssetsEditor, Log,
-                TEXT("Auto-upgraded file format version %s -> %s for: %s"),
-                *LoadedFileFormatVersion.ToString(), *currentFormatVersion.ToString(), *FilePath);
-        }
+        UE_LOG(LogSGDynamicTextAssetsEditor, Log,
+            TEXT("WriteEditedAsset: Auto-upgraded file format OldVersion(%s) NewVersion(%s) for FilePath(%s)"),
+            *LoadedFileFormatVersion.ToString(), *currentFormatVersion.ToString(), *FilePath);
     }
 
     // Source control pre-flight: block the save if the file is checked out by another
@@ -947,39 +1055,38 @@ bool FSGDynamicTextAssetEditorToolkit::SaveToFile(bool bSkipValidation)
             FMessageDialog::Open(EAppMsgType::Ok,
                 FText::FromString(errorMessage),
                 FText::FromString(TEXT("Source Control")));
-            UE_LOG(LogSGDynamicTextAssetsEditor, Warning, TEXT("%s"), *errorMessage);
+            UE_LOG(LogSGDynamicTextAssetsEditor, Warning,
+                TEXT("WriteEditedAsset: Cannot save FilePath(%s), checked out by OtherUser(%s)"), *FilePath, *otherUser);
             return false;
         }
     }
 
     // Write file (auto-checkout of an existing file happens here via bAutoCheckOut=true).
-    // Pass the edited asset's GUID so the ON_FILE_CHANGED broadcast carries it (Modified for an
-    // existing file, Created for a new one); the direct write keeps its default broadcast.
+    // The scan subsystem consumes this event as the single manifest update path for toolkit saves
+    // and direct writes alike.
     if (!FSGDynamicTextAssetFileManager::WriteRawFileContents(FilePath, fileOutput, /*bAutoCheckOut*/ true,
         /*bBroadcastChange*/ true, provider->GetDynamicTextAssetId().GetGuid()))
     {
-        UE_LOG(LogSGDynamicTextAssetsEditor, Error, TEXT("Failed to write file: %s"), *FilePath);
+        UE_LOG(LogSGDynamicTextAssetsEditor, Error, TEXT("WriteEditedAsset: Failed to write FilePath(%s)"), *FilePath);
         return false;
     }
 
-    MarkClean();
-    DIRTY_OBJECT_CACHE.Remove(FilePath);
-    RefreshRawView();
+    LoadedFileFormatVersion = currentFormatVersion;
+    return true;
+}
 
-    // Incrementally update the project info cache with this file's format version
-    if (USGDynamicTextAssetScanSubsystem* scanSubsystem = GEditor->GetEditorSubsystem<USGDynamicTextAssetScanSubsystem>())
+bool FSGDynamicTextAssetEditorToolkit::SaveToFile(bool bSkipValidation)
+{
+    if (!WriteEditedAsset(FilePath, EditedDynamicTextAsset, LoadedFileFormatVersion, bSkipValidation))
     {
-        TSharedPtr<ISGDynamicTextAssetSerializer> serializer = FSGDynamicTextAssetFileManager::FindSerializerForFile(FilePath);
-        if (serializer.IsValid())
-        {
-            scanSubsystem->UpdateProjectInfoForFile(serializer->GetSerializerFormat(), serializer->GetFileFormatVersion());
-
-            // Update tracked version so subsequent saves don't re-log the upgrade
-            LoadedFileFormatVersion = serializer->GetFileFormatVersion();
-        }
+        return false;
     }
 
-    UE_LOG(LogSGDynamicTextAssetsEditor, Log, TEXT("Saved dynamic text asset to: %s"), *FilePath);
+    DIRTY_OBJECT_CACHE.Remove(FilePath);
+    MarkClean();
+    RefreshRawView();
+
+    UE_LOG(LogSGDynamicTextAssetsEditor, Log, TEXT("FSGDynamicTextAssetEditorToolkit::SaveToFile: Saved FilePath(%s)"), *FilePath);
     return true;
 }
 
@@ -988,6 +1095,7 @@ bool FSGDynamicTextAssetEditorToolkit::HandleCanCloseEditor()
     // Collect all dirty DTAs from open editors and the dirty object cache
     TSharedRef<SSGDynamicTextAssetSaveDialog> dialog = SNew(SSGDynamicTextAssetSaveDialog);
     bool bHasAnyDirty = false;
+    const FString contentDir = FPaths::ConvertRelativePathToFull(FPaths::ProjectContentDir());
 
     // From open editors
     for (const TPair<FString, TWeakPtr<FSGDynamicTextAssetEditorToolkit>>& pair : OPEN_EDITORS)
@@ -1007,7 +1115,6 @@ bool FSGDynamicTextAssetEditorToolkit::HandleCanCloseEditor()
             }
 
             FString relativePath;
-            FString contentDir = FPaths::ProjectContentDir();
             if (pair.Key.StartsWith(contentDir))
             {
                 relativePath = pair.Key.RightChop(contentDir.Len());
@@ -1037,7 +1144,6 @@ bool FSGDynamicTextAssetEditorToolkit::HandleCanCloseEditor()
         }
 
         FString relativePath;
-        FString contentDir = FPaths::ProjectContentDir();
         if (pair.Key.StartsWith(contentDir))
         {
             relativePath = pair.Key.RightChop(contentDir.Len());
@@ -1146,55 +1252,11 @@ bool FSGDynamicTextAssetEditorToolkit::HandleCanCloseEditor()
 
             for (const TSharedPtr<FSGDTASaveDialogItem>& item : validItems)
             {
-                bool bSaved = false;
-
-                // Try saving via open editor first
-                if (TWeakPtr<FSGDynamicTextAssetEditorToolkit>* editorEntry = OPEN_EDITORS.Find(item->AbsoluteFilePath))
+                if (!SavePendingEdits(item->AbsoluteFilePath, /*bSkipValidation*/ true))
                 {
-                    TSharedPtr<FSGDynamicTextAssetEditorToolkit> toolkit = editorEntry->Pin();
-                    if (toolkit.IsValid() && toolkit->HasUnsavedChanges())
-                    {
-                        bSaved = toolkit->SaveToFile(true);
-                        if (!bSaved)
-                        {
-                            writeFailCount++;
-                            UE_LOG(LogSGDynamicTextAssetsEditor, Warning,
-                                TEXT("Shutdown save: failed to save open editor for %s"), *item->AbsoluteFilePath);
-                        }
-                        continue;
-                    }
-                }
-
-                // Save cached dirty objects that have no open editor
-                if (FDirtyObjectCacheEntry* cachedEntry = DIRTY_OBJECT_CACHE.Find(item->AbsoluteFilePath))
-                {
-                    if (cachedEntry->Object.IsValid())
-                    {
-                        if (ISGDynamicTextAssetProvider* provider = Cast<ISGDynamicTextAssetProvider>(cachedEntry->Object.Get()))
-                        {
-                            TSharedPtr<ISGDynamicTextAssetSerializer> serializer =
-                                FSGDynamicTextAssetFileManager::FindSerializerForFile(item->AbsoluteFilePath);
-                            if (serializer.IsValid())
-                            {
-                                FString serializedContents;
-                                // Pass the asset GUID so the ON_FILE_CHANGED broadcast from this
-                                // direct write carries it (Modified/Created keyed by pre-existence).
-                                if (serializer->SerializeProvider(provider, serializedContents)
-                                    && FSGDynamicTextAssetFileManager::WriteRawFileContents(item->AbsoluteFilePath, serializedContents,
-                                        /*bAutoCheckOut*/ true, /*bBroadcastChange*/ true, provider->GetDynamicTextAssetId().GetGuid()))
-                                {
-                                    bSaved = true;
-                                }
-                            }
-                        }
-                    }
-
-                    if (!bSaved)
-                    {
-                        writeFailCount++;
-                        UE_LOG(LogSGDynamicTextAssetsEditor, Warning,
-                            TEXT("Shutdown save: failed to write cached DTA %s"), *item->AbsoluteFilePath);
-                    }
+                    ++writeFailCount;
+                    UE_LOG(LogSGDynamicTextAssetsEditor, Warning,
+                        TEXT("FSGDynamicTextAssetEditorToolkit::HandleCanCloseEditor: Failed to save FilePath(%s)"), *item->AbsoluteFilePath);
                 }
             }
 
@@ -1373,6 +1435,34 @@ TSharedRef<SDockTab> FSGDynamicTextAssetEditorToolkit::SpawnTab_RawView(const FS
         ];
 }
 
+bool FSGDynamicTextAssetEditorToolkit::TryFocusExistingEditor(const FString& PathKey)
+{
+    if (TWeakPtr<FSGDynamicTextAssetEditorToolkit>* existing = OPEN_EDITORS.Find(PathKey))
+    {
+        TSharedPtr<FSGDynamicTextAssetEditorToolkit> pinned = existing->Pin();
+        if (pinned.IsValid())
+        {
+            if (DoesAssetMatchOnDiskIdentity(PathKey, pinned->EditedDynamicTextAsset))
+            {
+                pinned->BringToolkitToFront();
+                UE_LOG(LogSGDynamicTextAssetsEditor, Log, TEXT("Focused existing editor for: %s"), *PathKey);
+                return true;
+            }
+
+            if (DiscardEditorStateForPath(PathKey, true))
+            {
+                OnDirtyStateChanged.Broadcast();
+            }
+        }
+        else
+        {
+            OPEN_EDITORS.Remove(PathKey);
+        }
+    }
+
+    return false;
+}
+
 void FSGDynamicTextAssetEditorToolkit::OpenEditor(const FString& InFilePath, UClass* InDynamicTextAssetClass,
     const FSGDynamicTextAssetTypeId& InAssetTypeId)
 {
@@ -1382,24 +1472,20 @@ void FSGDynamicTextAssetEditorToolkit::OpenEditor(const FString& InFilePath, UCl
         return;
     }
 
-    // Focus existing editor if already open
-    if (TWeakPtr<FSGDynamicTextAssetEditorToolkit>* existing = OPEN_EDITORS.Find(InFilePath))
+    // Focus the existing editor only when its provider still owns the file identity.
+    const FString pathKey = GetEditorPathKey(InFilePath);
+    if (TryFocusExistingEditor(pathKey))
     {
-        if (TSharedPtr<FSGDynamicTextAssetEditorToolkit> pinned = existing->Pin())
-        {
-            pinned->BringToolkitToFront();
-            UE_LOG(LogSGDynamicTextAssetsEditor, Log, TEXT("Focused existing editor for: %s"), *InFilePath);
-            return;
-        }
+        return;
     }
 
     // Create proxy and toolkit
-    USGDynamicTextAssetEditorProxy* proxy = USGDynamicTextAssetEditorProxy::Create(InFilePath, InDynamicTextAssetClass, InAssetTypeId);
+    USGDynamicTextAssetEditorProxy* proxy = USGDynamicTextAssetEditorProxy::Create(pathKey, InDynamicTextAssetClass, InAssetTypeId);
 
     TSharedRef<FSGDynamicTextAssetEditorToolkit> toolkit = MakeShared<FSGDynamicTextAssetEditorToolkit>();
     toolkit->InitEditor(EToolkitMode::Standalone, TSharedPtr<IToolkitHost>(), proxy);
 
-    OPEN_EDITORS.Add(InFilePath, toolkit);
+    OPEN_EDITORS.Add(pathKey, toolkit);
 }
 
 void FSGDynamicTextAssetEditorToolkit::OpenEditorForFile(const FString& InFilePath)
@@ -1457,73 +1543,83 @@ void FSGDynamicTextAssetEditorToolkit::OpenEditorForFile(const FString& InFilePa
 
 void FSGDynamicTextAssetEditorToolkit::NotifyFileRenamed(const FString& OldFilePath, const FString& NewFilePath)
 {
-    TWeakPtr<FSGDynamicTextAssetEditorToolkit>* existing = OPEN_EDITORS.Find(OldFilePath);
-    if (!existing || !existing->IsValid())
+    const FString oldKey = GetEditorPathKey(OldFilePath);
+    const FString newKey = GetEditorPathKey(NewFilePath);
+    bool bDiscardedDestinationState = false;
+    if (oldKey != newKey)
     {
+        bDiscardedDestinationState = DiscardEditorStateForPath(newKey, true);
+    }
+
+    TSharedPtr<FSGDynamicTextAssetEditorToolkit> toolkit = OPEN_EDITORS.FindRef(oldKey).Pin();
+    UObject* editedObject = nullptr;
+    bool bMovedCacheEntry = false;
+    if (FDirtyObjectCacheEntry cachedEntry; DIRTY_OBJECT_CACHE.RemoveAndCopyValue(oldKey, cachedEntry))
+    {
+        editedObject = cachedEntry.Object.Get();
+        DIRTY_OBJECT_CACHE.Add(newKey, MoveTemp(cachedEntry));
+        bMovedCacheEntry = true;
+    }
+    if (toolkit)
+    {
+        OPEN_EDITORS.Remove(oldKey);
+        toolkit->FilePath = newKey;
+        OPEN_EDITORS.Add(newKey, toolkit);
+        editedObject = toolkit->EditedDynamicTextAsset;
+    }
+    else if (!editedObject)
+    {
+        if (bDiscardedDestinationState)
+        {
+            OnDirtyStateChanged.Broadcast();
+        }
         return;
     }
 
-    TSharedPtr<FSGDynamicTextAssetEditorToolkit> toolkit = existing->Pin();
-    if (!toolkit.IsValid())
+    // The disk move changes identity metadata, not the user's pending property edits.
+    const FSGDynamicTextAssetFileInfo renamedFileInfo = FSGDynamicTextAssetFileManager::ExtractFileInfoFromFile(NewFilePath);
+    if (renamedFileInfo.bIsValid)
     {
-        return;
-    }
+        // Convert changes the serializer, so the next save must compare against the new file's format version.
+        if (bMovedCacheEntry)
+        {
+            DIRTY_OBJECT_CACHE.FindChecked(newKey).LoadedFileFormatVersion = renamedFileInfo.FileFormatVersion;
+        }
+        if (toolkit)
+        {
+            toolkit->LoadedFileFormatVersion = renamedFileInfo.FileFormatVersion;
+        }
 
-    // Remap in the deduplication map
-    OPEN_EDITORS.Remove(OldFilePath);
-    toolkit->FilePath = NewFilePath;
-    OPEN_EDITORS.Add(NewFilePath, toolkit);
-
-    // Update dirty object cache key if it exists
-    if (FDirtyObjectCacheEntry cachedEntry; DIRTY_OBJECT_CACHE.RemoveAndCopyValue(OldFilePath, cachedEntry))
-    {
-        DIRTY_OBJECT_CACHE.Add(NewFilePath, MoveTemp(cachedEntry));
-    }
-
-    // Reload UserFacingId from the renamed file's file info
-    if (ISGDynamicTextAssetProvider* provider = Cast<ISGDynamicTextAssetProvider>(toolkit->EditedDynamicTextAsset))
-    {
-        FSGDynamicTextAssetFileInfo renamedFileInfo = FSGDynamicTextAssetFileManager::ExtractFileInfoFromFile(NewFilePath);
-        if (renamedFileInfo.bIsValid && !renamedFileInfo.UserFacingId.IsEmpty())
+        ISGDynamicTextAssetProvider* provider = Cast<ISGDynamicTextAssetProvider>(editedObject);
+        if (provider && !renamedFileInfo.UserFacingId.IsEmpty())
         {
             provider->SetUserFacingId(renamedFileInfo.UserFacingId);
         }
     }
 
-    toolkit->MarkClean();
-    toolkit->RefreshRawView();
+    if (toolkit)
+    {
+        toolkit->RegenerateMenusAndToolbars();
+        toolkit->RefreshRawView();
+    }
+    OnDirtyStateChanged.Broadcast();
 
-    UE_LOG(LogSGDynamicTextAssetsEditor, Log, TEXT("NotifyFileRenamed: %s -> %s"), *OldFilePath, *NewFilePath);
+    UE_LOG(LogSGDynamicTextAssetsEditor, Log,
+        TEXT("FSGDynamicTextAssetEditorToolkit::NotifyFileRenamed: OldFilePath(%s) NewFilePath(%s)"), *OldFilePath, *NewFilePath);
 }
 
 void FSGDynamicTextAssetEditorToolkit::NotifyFileDeleted(const FString& InFilePath)
 {
-    TWeakPtr<FSGDynamicTextAssetEditorToolkit>* existing = OPEN_EDITORS.Find(InFilePath);
-    if (!existing || !existing->IsValid())
+    const FString pathKey = GetEditorPathKey(InFilePath);
+    if (DiscardEditorStateForPath(pathKey, false))
     {
-        return;
+        OnDirtyStateChanged.Broadcast();
     }
-
-    TSharedPtr<FSGDynamicTextAssetEditorToolkit> toolkit = existing->Pin();
-    if (!toolkit.IsValid())
-    {
-        return;
-    }
-
-    // Remove before CloseWindow so the destructor's OPEN_EDITORS.Remove is a harmless no-op
-    OPEN_EDITORS.Remove(InFilePath);
-    DIRTY_OBJECT_CACHE.Remove(InFilePath);
-    toolkit->CloseWindow(EAssetEditorCloseReason::AssetUnloadingOrInvalid);
-
-    // The file (and any dirty state for it) is gone; tell observers to re-query so no stale star lingers
-    OnDirtyStateChanged.Broadcast();
-
-    UE_LOG(LogSGDynamicTextAssetsEditor, Log, TEXT("NotifyFileDeleted: closed editor for %s"), *InFilePath);
 }
 
 void FSGDynamicTextAssetEditorToolkit::NotifyFileReverted(const FString& InFilePath)
 {
-    TWeakPtr<FSGDynamicTextAssetEditorToolkit>* existing = OPEN_EDITORS.Find(InFilePath);
+    TWeakPtr<FSGDynamicTextAssetEditorToolkit>* existing = OPEN_EDITORS.Find(GetEditorPathKey(InFilePath));
     if (!existing || !existing->IsValid())
     {
         return;
@@ -1566,7 +1662,12 @@ void FSGDynamicTextAssetEditorToolkit::ReloadFromDisk()
 
 bool FSGDynamicTextAssetEditorToolkit::HasOpenEditorWithUnsavedChanges(const FString& InFilePath)
 {
-    TWeakPtr<FSGDynamicTextAssetEditorToolkit>* existing = OPEN_EDITORS.Find(InFilePath);
+    if (OPEN_EDITORS.IsEmpty() && DIRTY_OBJECT_CACHE.IsEmpty())
+    {
+        return false;
+    }
+    const FString pathKey = GetEditorPathKey(InFilePath);
+    TWeakPtr<FSGDynamicTextAssetEditorToolkit>* existing = OPEN_EDITORS.Find(pathKey);
     if (existing && existing->IsValid())
     {
         TSharedPtr<FSGDynamicTextAssetEditorToolkit> toolkit = existing->Pin();
@@ -1577,40 +1678,37 @@ bool FSGDynamicTextAssetEditorToolkit::HasOpenEditorWithUnsavedChanges(const FSt
     }
 
     // Also check the dirty object cache for closed-but-dirty editors
-    return DIRTY_OBJECT_CACHE.Contains(InFilePath);
+    return DIRTY_OBJECT_CACHE.Contains(pathKey);
 }
 
 bool FSGDynamicTextAssetEditorToolkit::SaveOpenEditor(const FString& InFilePath)
 {
-    TWeakPtr<FSGDynamicTextAssetEditorToolkit>* existing = OPEN_EDITORS.Find(InFilePath);
-    if (!existing || !existing->IsValid())
+    return SavePendingEdits(GetEditorPathKey(InFilePath), /*bSkipValidation*/ false);
+}
+
+bool FSGDynamicTextAssetEditorToolkit::SavePendingEdits(const FString& PathKey, bool bSkipValidation)
+{
+    if (TSharedPtr<FSGDynamicTextAssetEditorToolkit> toolkit = OPEN_EDITORS.FindRef(PathKey).Pin())
     {
-        // No editor open  - nothing to save
+        return !toolkit->HasUnsavedChanges() || toolkit->SaveToFile(bSkipValidation);
+    }
+
+    const FDirtyObjectCacheEntry* entry = DIRTY_OBJECT_CACHE.Find(PathKey);
+    if (!entry)
+    {
         return true;
     }
 
-    TSharedPtr<FSGDynamicTextAssetEditorToolkit> toolkit = existing->Pin();
-    if (!toolkit.IsValid())
+    // Validation dialogs and write delegates can run other editor code. Don't borrow
+    // the object or version from a map element across the save.
+    FDirtyObjectCacheEntry cachedEntry = *entry;
+    if (!WriteEditedAsset(PathKey, cachedEntry.Object.Get(), cachedEntry.LoadedFileFormatVersion, bSkipValidation))
     {
-        return true;
+        return false;
     }
-
-    if (!toolkit->HasUnsavedChanges())
-    {
-        return true;
-    }
-
-    bool bSaved = toolkit->SaveToFile();
-    if (bSaved)
-    {
-        UE_LOG(LogSGDynamicTextAssetsEditor, Log, TEXT("SaveOpenEditor: saved editor for %s"), *InFilePath);
-    }
-    else
-    {
-        UE_LOG(LogSGDynamicTextAssetsEditor, Error, TEXT("SaveOpenEditor: failed to save editor for %s"), *InFilePath);
-    }
-
-    return bSaved;
+    DIRTY_OBJECT_CACHE.Remove(PathKey);
+    OnDirtyStateChanged.Broadcast();
+    return true;
 }
 
 FText FSGDynamicTextAssetEditorToolkit::GetWindowTitle() const

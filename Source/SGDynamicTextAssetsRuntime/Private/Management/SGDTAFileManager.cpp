@@ -96,44 +96,9 @@ void FSGDynamicTextAssetFileManager::FindAllFilesForClass(const UClass* DynamicT
     // Cooked builds: query manifest for matching class names
     if (ShouldUseCookedDirectory())
     {
-        const FSGDynamicTextAssetCookManifest* manifest = GetCookManifest();
-        if (manifest != nullptr && manifest->IsLoaded())
-        {
-            // Collect class names to search for
-            TArray<FString> classNames;
-            classNames.Add(GetNameSafe(DynamicTextAssetClass));
-
-            if (bIncludeSubclasses)
-            {
-                for (TObjectIterator<UClass> itr; itr; ++itr)
-                {
-                    if (itr->IsChildOf(DynamicTextAssetClass) && *itr != DynamicTextAssetClass)
-                    {
-                        classNames.Add(GetNameSafe(*itr));
-                    }
-                }
-            }
-
-            // Query manifest for each class name and build file paths
-            for (const FString& className : classNames)
-            {
-                TArray<const FSGDynamicTextAssetCookManifestEntry*> entries;
-                manifest->FindByClassName(className, entries);
-
-                for (const FSGDynamicTextAssetCookManifestEntry* entry : entries)
-                {
-                    FString binaryPath = BuildBinaryFilePath(entry->Id);
-                    if (FileExists(binaryPath))
-                    {
-                        OutFilePaths.Add(binaryPath);
-                    }
-                }
-            }
-
-            return;
-        }
-
-        // Manifest unavailable, fall through to editor path as fallback
+        FindCookedFilesForClass(DynamicTextAssetClass, GetCookManifest(),
+            GetCookedDynamicTextAssetsRootPath(), OutFilePaths, bIncludeSubclasses);
+        return;
     }
 
     // Editor: folder scan (recursive includes subclass folders, non-recursive excludes them)
@@ -181,6 +146,82 @@ void FSGDynamicTextAssetFileManager::FindAllFilesForClass(const UClass* DynamicT
     OutFilePaths.Append(binaryFiles);
 }
 
+void FSGDynamicTextAssetFileManager::FindCookedFilesForClass(const UClass* DynamicTextAssetClass,
+    const FSGDynamicTextAssetCookManifest* CookManifest, const FString& CookedRootPath,
+    TArray<FString>& OutFilePaths, bool bIncludeSubclasses)
+{
+    OutFilePaths.Reset();
+
+    if (DynamicTextAssetClass == nullptr)
+    {
+        return;
+    }
+
+    if (CookManifest == nullptr || !CookManifest->IsLoaded())
+    {
+        TArray<FString> cookedBinaryPaths;
+        FindCookedBinaryFilesInDirectory(CookedRootPath, cookedBinaryPaths);
+        if (!cookedBinaryPaths.IsEmpty())
+        {
+            const FString manifestPath = FPaths::Combine(CookedRootPath, TEXT("_Generated"),
+                FSGDynamicTextAssetCookManifest::MANIFEST_FILENAME);
+            UE_LOG(LogSGDynamicTextAssetsRuntime, Error,
+                TEXT("FSGDynamicTextAssetFileManager::FindCookedFilesForClass: CookManifest unavailable for Class(%s); cooked binaries exist and manifest path is '%s'"),
+                *GetNameSafe(DynamicTextAssetClass), *manifestPath);
+        }
+        return;
+    }
+
+    TArray<FString> classNames;
+    classNames.Add(GetNameSafe(DynamicTextAssetClass));
+
+    if (bIncludeSubclasses)
+    {
+        for (TObjectIterator<UClass> itr; itr; ++itr)
+        {
+            if (itr->IsChildOf(DynamicTextAssetClass) && *itr != DynamicTextAssetClass)
+            {
+                classNames.Add(GetNameSafe(*itr));
+            }
+        }
+    }
+
+    for (const FString& className : classNames)
+    {
+        TArray<const FSGDynamicTextAssetCookManifestEntry*> entries;
+        CookManifest->FindByClassName(className, entries);
+
+        for (const FSGDynamicTextAssetCookManifestEntry* entry : entries)
+        {
+            const FString binaryPath = FPaths::Combine(CookedRootPath,
+                entry->Id.ToString() + SGDynamicTextAssetConstants::BINARY_FILE_EXTENSION);
+            if (FileExists(binaryPath))
+            {
+                OutFilePaths.Add(binaryPath);
+            }
+        }
+    }
+}
+
+void FSGDynamicTextAssetFileManager::FindCookedBinaryFilesInDirectory(const FString& CookedRootPath, TArray<FString>& OutFilePaths)
+{
+    OutFilePaths.Reset();
+
+    if (CookedRootPath.IsEmpty())
+    {
+        UE_LOG(LogSGDynamicTextAssetsRuntime, Warning, TEXT("FSGDynamicTextAssetFileManager::FindCookedBinaryFilesInDirectory: CookedRootPath is empty"));
+        return;
+    }
+
+    TArray<FString> fileNames;
+    IFileManager::Get().FindFiles(fileNames, *(CookedRootPath / TEXT("*") + SGDynamicTextAssetConstants::BINARY_FILE_EXTENSION), true, false);
+
+    for (const FString& fileName : fileNames)
+    {
+        OutFilePaths.Add(FPaths::ConvertRelativePathToFull(FPaths::Combine(CookedRootPath, fileName)));
+    }
+}
+
 void FSGDynamicTextAssetFileManager::FindAllDynamicTextAssetFiles(TArray<FString>& OutFilePaths)
 {
     OutFilePaths.Reset();
@@ -188,8 +229,7 @@ void FSGDynamicTextAssetFileManager::FindAllDynamicTextAssetFiles(TArray<FString
     // Cooked builds: flat scan of cooked directory for .dta.bin files
     if (ShouldUseCookedDirectory())
     {
-        const FString cookedRoot = GetCookedDynamicTextAssetsRootPath();
-        IFileManager::Get().FindFilesRecursive(OutFilePaths, *cookedRoot, *(TEXT("*") + SGDynamicTextAssetConstants::BINARY_FILE_EXTENSION), true, false);
+        FindCookedBinaryFilesInDirectory(GetCookedDynamicTextAssetsRootPath(), OutFilePaths);
         return;
     }
 
@@ -275,9 +315,26 @@ FString FSGDynamicTextAssetFileManager::SanitizeUserFacingId(const FString& User
 
 FSGDynamicTextAssetFileInfo FSGDynamicTextAssetFileManager::ExtractFileInfoFromFile(const FString& FilePath)
 {
+    return ExtractFileInfoFromFileInternal(FilePath, true);
+}
+
+FSGDynamicTextAssetFileInfo FSGDynamicTextAssetFileManager::TryExtractFileInfoFromFile(const FString& FilePath)
+{
+    return ExtractFileInfoFromFileInternal(FilePath, false);
+}
+
+FSGDynamicTextAssetFileInfo FSGDynamicTextAssetFileManager::ExtractFileInfoFromFileInternal(const FString& FilePath, bool bLogReadErrors)
+{
     FSGDynamicTextAssetFileInfo fileInfo;
 
     if (FilePath.IsEmpty() || !IsDynamicTextAssetFile(FilePath))
+    {
+        return fileInfo;
+    }
+
+    // The project manifest tracks source serializer formats, not cooked binary output.
+    // The binary parser logs Error for malformed headers, so leave those files untracked here.
+    if (!bLogReadErrors && FilePath.EndsWith(SGDynamicTextAssetConstants::BINARY_FILE_EXTENSION))
     {
         return fileInfo;
     }
@@ -389,7 +446,14 @@ FSGDynamicTextAssetFileInfo FSGDynamicTextAssetFileManager::ExtractFileInfoFromF
 
     // Non-binary files: dispatch through serializer registry
     FString fileContents;
-    if (!ReadRawFileContents(FilePath, fileContents))
+    if (bLogReadErrors)
+    {
+        if (!ReadRawFileContents(FilePath, fileContents))
+        {
+            return fileInfo;
+        }
+    }
+    else if (!FFileHelper::LoadFileToString(fileContents, *FilePath))
     {
         return fileInfo;
     }
@@ -738,7 +802,7 @@ bool FSGDynamicTextAssetFileManager::DeleteDynamicTextAssetFile(const FString& F
 {
     if (FilePath.IsEmpty())
     {
-        UE_LOG(LogSGDynamicTextAssetsRuntime, Error, TEXT("FSGDynamicTextAssetFileManager::DeleteDynamicTextAssetFileInputted EMPTY FilePath"));
+        UE_LOG(LogSGDynamicTextAssetsRuntime, Error, TEXT("FSGDynamicTextAssetFileManager::DeleteDynamicTextAssetFile: Inputted EMPTY FilePath"));
         return false;
     }
 
@@ -766,11 +830,11 @@ bool FSGDynamicTextAssetFileManager::DeleteDynamicTextAssetFile(const FString& F
 
     if (!platformFile.DeleteFile(*FilePath))
     {
-        UE_LOG(LogSGDynamicTextAssetsRuntime, Error, TEXT("FSGDynamicTextAssetFileManager::DeleteDynamicTextAssetFileFailed to delete file at FilePath(%s)"), *FilePath);
+        UE_LOG(LogSGDynamicTextAssetsRuntime, Error, TEXT("FSGDynamicTextAssetFileManager::DeleteDynamicTextAssetFile: Failed to delete file at FilePath(%s)"), *FilePath);
         return false;
     }
 
-    UE_LOG(LogSGDynamicTextAssetsRuntime, Log, TEXT("FSGDynamicTextAssetFileManager::DeleteDynamicTextAssetFileDeleted file at FilePath(%s)"), *FilePath);
+    UE_LOG(LogSGDynamicTextAssetsRuntime, Log, TEXT("FSGDynamicTextAssetFileManager::DeleteDynamicTextAssetFile: Deleted file at FilePath(%s)"), *FilePath);
 
     // High-level moves (rename/convert) pass bBroadcastChange=false and emit Renamed themselves.
     if (bBroadcastChange)
@@ -779,6 +843,56 @@ bool FSGDynamicTextAssetFileManager::DeleteDynamicTextAssetFile(const FString& F
     }
 
     return true;
+}
+
+namespace
+{
+    /**
+     * Pre-check for a move (rename/convert): refuses a read-only source before anything is written.
+     * No automatic checkout is attempted and the read-only flag is never cleared.
+     */
+    bool IsMoveSourceWritable(const FString& SourceFilePath, const TCHAR* CallerName)
+    {
+        if (FPlatformFileManager::Get().GetPlatformFile().IsReadOnly(*SourceFilePath))
+        {
+            UE_LOG(LogSGDynamicTextAssetsRuntime, Error,
+                TEXT("FSGDynamicTextAssetFileManager::%s: Source file is read-only, check it out or make it writable first. SourceFilePath(%s)"),
+                CallerName, *SourceFilePath);
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * Second half of a move: deletes the source on disk, or removes the already written new file
+     * so the move leaves no duplicate behind. Must run before any source-control mark or broadcast,
+     * because the bridge cannot revert a mark.
+     * @return True only when the source was deleted
+     */
+    bool DeleteMoveSourceOrRollBack(const FString& SourceFilePath, const FString& NewFilePath, const TCHAR* CallerName)
+    {
+        // Suppress the inner Deleted broadcast, the caller reports the move as Renamed.
+        if (FSGDynamicTextAssetFileManager::DeleteDynamicTextAssetFile(SourceFilePath, false))
+        {
+            return true;
+        }
+
+        // DeleteDynamicTextAssetFile has already logged its own Error for each failed delete, so the
+        // summary below follows one (rollback succeeded) or two (rollback failed) lower-level Errors.
+        if (FSGDynamicTextAssetFileManager::DeleteDynamicTextAssetFile(NewFilePath, false))
+        {
+            UE_LOG(LogSGDynamicTextAssetsRuntime, Error,
+                TEXT("FSGDynamicTextAssetFileManager::%s: Failed to delete source file, removed the new file and left the source unchanged. SourceFilePath(%s) NewFilePath(%s)"),
+                CallerName, *SourceFilePath, *NewFilePath);
+        }
+        else
+        {
+            UE_LOG(LogSGDynamicTextAssetsRuntime, Error,
+                TEXT("FSGDynamicTextAssetFileManager::%s: Failed to delete source file and failed to remove the new file, both copies exist and must be cleaned up by hand. SourceFilePath(%s) NewFilePath(%s)"),
+                CallerName, *SourceFilePath, *NewFilePath);
+        }
+        return false;
+    }
 }
 
 bool FSGDynamicTextAssetFileManager::RenameDynamicTextAsset(const FString& SourceFilePath, const FString& NewUserFacingId, FString& OutNewFilePath, bool bHandleSourceControl)
@@ -861,6 +975,14 @@ bool FSGDynamicTextAssetFileManager::RenameDynamicTextAsset(const FString& Sourc
         serializer->UpdateFieldsInPlace(updatedContents, fieldUpdates);
     }
 
+    // Refuse a read-only source before writing, otherwise the source delete below would fail
+    // and leave the asset on disk twice.
+    if (!IsMoveSourceWritable(SourceFilePath, TEXT("RenameDynamicTextAsset")))
+    {
+        OutNewFilePath.Empty();
+        return false;
+    }
+
     // Write to the new file path. Suppress the inner broadcast,
     // this method emits its own Renamed events (one per path) after the move completes.
     if (!WriteRawFileContents(OutNewFilePath, updatedContents, true, false))
@@ -870,11 +992,11 @@ bool FSGDynamicTextAssetFileManager::RenameDynamicTextAsset(const FString& Sourc
         return false;
     }
 
-    // Delete the old file. Suppress the inner Deleted broadcast, this is half of a move and is reported as Renamed below.
-    if (!DeleteDynamicTextAssetFile(SourceFilePath, false))
+    // Delete the old file, or roll back the new one. Runs before any source-control mark or broadcast.
+    if (!DeleteMoveSourceOrRollBack(SourceFilePath, OutNewFilePath, TEXT("RenameDynamicTextAsset")))
     {
-        UE_LOG(LogSGDynamicTextAssetsRuntime, Warning, TEXT("FSGDynamicTextAssetFileManager::RenameDynamicTextAsset: Wrote new file but failed to delete old file at SourceFilePath(%s)"), *SourceFilePath);
-        // Still return true since the new file was written successfully
+        OutNewFilePath.Empty();
+        return false;
     }
 
 #if WITH_EDITOR
@@ -1189,6 +1311,14 @@ bool FSGDynamicTextAssetFileManager::ConvertFileFormat(const FString& SourceFile
         return false;
     }
 
+    // Refuse a read-only source before writing, otherwise the source delete below would fail
+    // and leave the asset on disk twice.
+    if (!IsMoveSourceWritable(SourceFilePath, TEXT("ConvertFileFormat")))
+    {
+        OutNewFilePath.Empty();
+        return false;
+    }
+
     // Write the new file. Suppress the inner broadcast; convert is a move and reports its own
     // Renamed events (one per path) after the conversion completes.
     if (!WriteRawFileContents(OutNewFilePath, targetContents, /*bAutoCheckOut*/ true, /*bBroadcastChange*/ false))
@@ -1198,13 +1328,11 @@ bool FSGDynamicTextAssetFileManager::ConvertFileFormat(const FString& SourceFile
         return false;
     }
 
-    // 6. Delete the old file. Suppress the inner Deleted broadcast, 
-    // this is half of a move and is reported as Renamed below.
-    if (!DeleteDynamicTextAssetFile(SourceFilePath, false))
+    // 6. Delete the old file, or roll back the new one. Runs before any source-control mark or broadcast.
+    if (!DeleteMoveSourceOrRollBack(SourceFilePath, OutNewFilePath, TEXT("ConvertFileFormat")))
     {
-        UE_LOG(LogSGDynamicTextAssetsRuntime, Warning,
-            TEXT("FSGDynamicTextAssetFileManager::ConvertFileFormat: Wrote new file but failed to delete old file at SourceFilePath(%s)"), *SourceFilePath);
-        // Still return true since the new file was written successfully
+        OutNewFilePath.Empty();
+        return false;
     }
 
     // Mark the new path for delete and for the new path add, in source control. 
@@ -1365,40 +1493,55 @@ const FSGDynamicTextAssetCookManifest* FSGDynamicTextAssetFileManager::GetCookMa
 #endif
 }
 
-void FSGDynamicTextAssetFileManager::RegisterSerializerInstance(TSharedRef<ISGDynamicTextAssetSerializer> Serializer)
+bool FSGDynamicTextAssetFileManager::RegisterSerializerInstance(TSharedRef<ISGDynamicTextAssetSerializer> Serializer)
 {
     const FString extension = Serializer->GetFileExtension().ToLower();
     if (extension.IsEmpty())
     {
-        UE_LOG(LogSGDynamicTextAssetsRuntime, Error, TEXT("RegisterSerializer: Serializer(%s) returned empty file extension"),
+        UE_LOG(LogSGDynamicTextAssetsRuntime, Error, TEXT("FSGDynamicTextAssetFileManager::RegisterSerializerInstance: Serializer(%s) returned empty file extension"),
             *Serializer->GetFormatName_String());
-        return;
+        return false;
     }
 
     // Validate the format identifier - invalid (zero) is reserved
     const FSGDTASerializerFormat format = Serializer->GetSerializerFormat();
     if (!format.IsValid())
     {
-        UE_LOG(LogSGDynamicTextAssetsRuntime, Fatal, TEXT("RegisterSerializer: Serializer '%s' returned invalid format. IDs must be non-zero. Built-in range is 1-99, third-party must use >= 100."),
-            *Serializer->GetFormatName_String());
-        return;
+        UE_LOG(LogSGDynamicTextAssetsRuntime, Error, TEXT("FSGDynamicTextAssetFileManager::RegisterSerializerInstance: Serializer(%s) returned invalid format Format(%u). IDs must be non-zero. Built-in range is 1-99, third-party must use >= 100."),
+            *Serializer->GetFormatName_String(), format.GetTypeId());
+        return false;
     }
-    if (REGISTERED_SERIALIZERS_BY_FORMAT.Contains(format))
+    if (TSharedRef<ISGDynamicTextAssetSerializer>* existingFormatSerializer = REGISTERED_SERIALIZERS_BY_FORMAT.Find(format))
     {
-        UE_LOG(LogSGDynamicTextAssetsRuntime, Fatal, TEXT("RegisterSerializer: Format(%u) is already registered by serializer(%s). Each serializer must have a unique format."),
-            format.GetTypeId(), *REGISTERED_SERIALIZERS_BY_FORMAT[format]->GetFormatName_String());
-        return;
+        UE_LOG(LogSGDynamicTextAssetsRuntime, Error, TEXT("FSGDynamicTextAssetFileManager::RegisterSerializerInstance: Format(%u) is already registered by serializer(%s); rejecting serializer(%s). Each serializer must have a unique format."),
+            format.GetTypeId(),
+            *(*existingFormatSerializer)->GetFormatName_String(),
+            *Serializer->GetFormatName_String());
+        return false;
     }
 
-    if (REGISTERED_SERIALIZERS.Contains(extension))
+    if (TSharedRef<ISGDynamicTextAssetSerializer>* displacedSerializer = REGISTERED_SERIALIZERS.Find(extension))
     {
-        UE_LOG(LogSGDynamicTextAssetsRuntime, Warning, TEXT("RegisterSerializer: Overwriting existing serializer for extension '%s'"), *extension);
+        UE_LOG(LogSGDynamicTextAssetsRuntime, Warning, TEXT("FSGDynamicTextAssetFileManager::RegisterSerializerInstance: Overwriting existing serializer for extension '%s'"), *extension);
+
+        const FSGDTASerializerFormat displacedFormat = (*displacedSerializer)->GetSerializerFormat();
+        if (displacedFormat != format)
+        {
+            if (TSharedRef<ISGDynamicTextAssetSerializer>* formatSerializer = REGISTERED_SERIALIZERS_BY_FORMAT.Find(displacedFormat))
+            {
+                if (&formatSerializer->Get() == &displacedSerializer->Get())
+                {
+                    REGISTERED_SERIALIZERS_BY_FORMAT.Remove(displacedFormat);
+                }
+            }
+        }
     }
 
     REGISTERED_SERIALIZERS.Add(extension, Serializer);
     REGISTERED_SERIALIZERS_BY_FORMAT.Add(format, Serializer);
     UE_LOG(LogSGDynamicTextAssetsRuntime, Log, TEXT("Registered serializer(%s) | TypeId(%u) | Extension=(%s)"),
         *Serializer->GetFormatName_String(), format.GetTypeId(), *extension);
+    return true;
 }
 
 void FSGDynamicTextAssetFileManager::UnregisterSerializerByExtension(const FString& Extension)

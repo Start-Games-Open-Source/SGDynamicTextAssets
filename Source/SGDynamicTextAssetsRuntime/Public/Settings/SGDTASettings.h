@@ -204,8 +204,11 @@ public:
 	uint8 bStripUserFacingIdFromCookedManifest : 1 = 0;
 
 	/**
-	 * When enabled, deletes all files in the cooked directory before cooking.
+	 * When enabled, the cook deletes the previous cooked output (top-level .dta.bin files and _Generated/) in the
+	 * output directory it cooks into, after every source file passes validation.
 	 * Prevents stale .dta.bin files from deleted dynamic text assets persisting across cooks.
+	 * A cook with a class filter (the cook commandlet's -class) never deletes the whole output. It deletes only
+	 * the stale .dta.bin files of that class.
 	 * Disable for build machines that reuse cooked output for faster iterative builds.
 	 *
 	 * @see SGDynamicTextAssetsPostPackageCleanup.cs

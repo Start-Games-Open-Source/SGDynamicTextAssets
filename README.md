@@ -110,19 +110,70 @@ public:
 };
 ```
 
-### 3. Register Root Classes
+### 3. Register Independent Roots (Usually Not Needed)
 
-If your class is a new root type (direct child of `USGDynamicTextAsset`), register it during module startup. Child classes of already-registered types are discovered automatically via reflection.
+`UWeaponData` extends `USGDynamicTextAsset`, which the registry registers itself, so it and all of its subclasses are discovered automatically via reflection. No registration is needed; skip to step 4.
+
+Register a class only when it is an **independent root**: a `UObject` that implements `ISGDynamicTextAssetProvider` directly instead of extending `USGDynamicTextAsset`. Do it from a `UEngineSubsystem` in your module, never from `StartupModule`:
 
 ```cpp
-#include "Management/SGDynamicTextAssetRegistry.h"
-#include "WeaponData.h"
+// MyGameDTARegistration.h
+#pragma once
 
-void FMyGameModule::StartupModule()
+#include "CoreMinimal.h"
+#include "Subsystems/EngineSubsystem.h"
+#include "MyGameDTARegistration.generated.h"
+
+/** Registers this module's independent dynamic text asset roots once the registry exists. */
+UCLASS()
+class UMyGameDTARegistration : public UEngineSubsystem
 {
-    USGDynamicTextAssetRegistry::GetChecked().RegisterDynamicTextAssetClass(UWeaponData::StaticClass());
+    GENERATED_BODY()
+public:
+
+    // USubsystem overrides
+    virtual void Initialize(FSubsystemCollectionBase& Collection) override;
+    virtual void Deinitialize() override;
+    // ~USubsystem overrides
+};
+```
+
+```cpp
+// MyGameDTARegistration.cpp
+#include "MyGameDTARegistration.h"
+
+#include "Management/SGDynamicTextAssetRegistry.h"
+#include "QuestData.h"
+
+void UMyGameDTARegistration::Initialize(FSubsystemCollectionBase& Collection)
+{
+    Super::Initialize(Collection);
+
+    // Makes sure the registry has finished its own Initialize before this runs
+    if (USGDynamicTextAssetRegistry* registry = Collection.InitializeDependency<USGDynamicTextAssetRegistry>())
+    {
+        registry->RegisterDynamicTextAssetClass(UQuestData::StaticClass());
+
+#if WITH_EDITOR
+        // Temporary: registration does not sync type manifests yet, so assign type IDs now
+        registry->SyncManifests();
+#endif
+    }
+}
+
+void UMyGameDTARegistration::Deinitialize()
+{
+    // Null-checked Get() instead of GetChecked() so teardown never asserts
+    if (USGDynamicTextAssetRegistry* registry = USGDynamicTextAssetRegistry::Get())
+    {
+        registry->UnregisterDynamicTextAssetClass(UQuestData::StaticClass());
+    }
+
+    Super::Deinitialize();
 }
 ```
+
+`StartupModule` is too early: modules in the `PreDefault`, `Default` and `PostDefault` phases start before `GEngine` exists, and the registry is only created later in `UEngine::Init`, so `GetChecked()` would assert. The editor-only `SyncManifests()` call is a temporary workaround that gives the new root its type IDs. See [Registry](Documentation/Runtime/Registry.md#registering-classes) for details.
 
 ### 4. Create in the Browser
 
@@ -171,10 +222,11 @@ See the full [Quick Start Guide](Documentation/QuickStartGuide.md) for details.
 
 ## Architecture Overview
 
-The plugin is split into two modules:
+The plugin has three modules:
 
 - **SGDynamicTextAssetsRuntime** (`Runtime`, `PreDefault`)  - Core types, serializers, subsystem, file management, server interface. Ships in packaged builds.
 - **SGDynamicTextAssetsEditor** (`Editor`, `Default`)  - Browser, editor, reference viewer, property customizations, cook pipeline, source control. Editor-only.
+- **SGDynamicTextAssetsTests** (`Editor`, `Default`): Automation tests and fixtures. Editor-only.
 
 ```
 +-------------------------------+       +-------------------------------+
@@ -240,6 +292,8 @@ SGDynamicTextAssets/
         Utilities/                            # Cook utils, source control, editor helpers
         Widgets/                              # Slate widget components (class picker)
       Private/
+    SGDynamicTextAssetsTests/                 # Editor-only test module
+      Private/
         Tests/                                # Automation tests
   Build/
     SGDynamicTextAssetsPostPackageCleanup.cs  # UAT post-package cleanup
@@ -267,7 +321,7 @@ The cook pipeline converts text source files to compressed `.dta.bin` binaries w
 UnrealEditor-Cmd.exe MyProject.uproject -run=SGDynamicTextAssetCook
 ```
 
-The cooked directory (`Content/SGDynamicTextAssetsCooked/`) is a generated artifact and should be added to `.gitignore`.
+The cooked directory (`Content/_SGDynamicTextAssetsCooked/`) is a generated artifact and should be added to `.gitignore`.
 
 Soft-referenced assets (`TSoftObjectPtr`, `TSoftClassPtr`) in DTAs are automatically included in cooked builds via the `UE::Cook::FDelegates::ModifyCook` delegate. This ensures assets referenced only by DTAs are not silently excluded from packaged builds.
 
