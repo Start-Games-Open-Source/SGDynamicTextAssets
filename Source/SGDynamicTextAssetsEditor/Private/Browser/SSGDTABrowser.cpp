@@ -18,6 +18,7 @@
 #include "ReferenceViewer/SSGDTAReferenceViewer.h"
 #include "SGDTAEditorLogs.h"
 #include "Utilities/SGDTACookUtils.h"
+#include "Utilities/SGDTAEditorConstants.h"
 #include "Utilities/SGDTASCCStatusCache.h"
 #include "Utilities/SGDTASourceControl.h"
 #include "Browser/SGDTABrowserCommands.h"
@@ -1094,7 +1095,7 @@ void SSGDynamicTextAssetBrowser::OpenSelectedDynamicTextAssets()
         return;
     }
 
-    if (selectedItems.Num() > BULK_OPEN_WARNING_THRESHOLD)
+    if (selectedItems.Num() > FSGDynamicTextAssetEditorConstants::BULK_OPEN_WARNING_THRESHOLD)
     {
         const FText message = FText::Format(
             INVTEXT("Open {0} dynamic text assets? This will open {0} editor tabs."),

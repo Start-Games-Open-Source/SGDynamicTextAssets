@@ -231,10 +231,10 @@ private:
     /** Saves the Include Child Types preference to GConfig */
     void SaveIncludeChildTypesPreference();
 
-    // Guard against accidental bulk open: confirm if more than 10 items selected
-    static constexpr int32 BULK_OPEN_WARNING_THRESHOLD = 10;
-
-    /** A single grid can handle larger selections than separate editor tabs. */
+    /**
+     * A single grid can handle larger selections than the separate editor tabs guarded by
+     * FSGDynamicTextAssetEditorConstants::BULK_OPEN_WARNING_THRESHOLD.
+     */
     static constexpr int32 PROPERTY_MATRIX_WARNING_THRESHOLD = 100;
 
     /** The splitter between type tree and asset grid */

@@ -213,7 +213,7 @@ The **Include Child Types** checkbox state is saved to `GEditorPerProjectIni` un
 
 ## Bulk Open Warning
 
-Opening more than 10 items simultaneously triggers a confirmation dialog to prevent accidental editor tab flooding. The threshold is defined by `BULK_OPEN_WARNING_THRESHOLD = 10`.
+Opening more than 10 items simultaneously, from the browser or from the Property Matrix's **Open Selected** button, triggers a confirmation dialog to prevent accidental editor tab flooding. The threshold is defined by `FSGDynamicTextAssetEditorConstants::BULK_OPEN_WARNING_THRESHOLD = 10`.
 
 Opening more than 100 DTAs in one Property Matrix triggers a separate confirmation because loading a large grid may take a while. Cancel leaves the matrix closed. The threshold applies to matrix opening, not to the existing multi-editor Open action.
 
@@ -224,6 +224,10 @@ Open the DTA Property Matrix from the browser's **Edit in Property Matrix** cont
 The matrix combines DTAs across classes and supported text formats, including JSON, XML and YAML. Each row represents one DTA. The grid includes a read-only dirty-state gutter, a read-only **Format** column, a read-only **Name** column showing `UserFacingId`, and editable property columns. The **Pinned Columns** tab has a searchable, categorized property tree. Default columns are taken from the most frequent class in the selection; additional properties can be pinned from the tree. Unreal's table rules apply to mixed classes: every DTA has a row, and a cell is empty when that row's class does not define the column's property. Each DTA keeps its own serializer format when saved.
 
 The **Details** and **Pinned Columns** views edit the selected rows. With no rows selected, they target all DTAs in the matrix. Multi-object customizations apply supported edits to every selected object. Identity fields are read-only; the identity section displays **Multiple values** for a multi-object selection.
+
+### Open Selected
+
+Select one or more rows and use **Open Selected** (Edit icon) on the matrix toolbar to open each selected DTA in its own single DTA editor, in grid order. An editor already open for a DTA is focused instead of duplicated, and the matrix stays open with its selection. The single editor shares the matrix's in-memory object, so it shows unsaved matrix edits and dirty state. The button is disabled when no row is selected. Selecting more than 10 DTAs asks for confirmation first, as the browser's Open action does.
 
 ### Save All and Revert
 

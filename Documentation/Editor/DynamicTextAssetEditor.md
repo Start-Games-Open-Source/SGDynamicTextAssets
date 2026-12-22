@@ -12,6 +12,7 @@ It provides a Details panel for property editing, a Raw View for inspecting the 
 - **Double-click** a dynamic text asset in the browser.
 - **Context menu > Open** in the browser.
 - **Open Editor** button on an `FSGDynamicTextAssetRef` property picker.
+- **Open Selected** on the Property Matrix toolbar, for each selected row.
 
 The editor deduplicates windows: if an editor is already open for a file, it will be focused instead of opening a duplicate.
 
@@ -161,7 +162,7 @@ Created via `USGDynamicTextAssetEditorProxy::Create()`, the proxy lives in the t
 
 ## Property Matrix
 
-The Property Matrix is a separate editor window for comparing and editing several DTAs. Its grid, **Pinned Columns** tree and **Details** view share the same registry instances used by this editor. Editing or saving a DTA from either window updates the other window's values and dirty state.
+The Property Matrix is a separate editor window for comparing and editing several DTAs. Its grid, **Pinned Columns** tree and **Details** view share the same registry instances used by this editor. Editing or saving a DTA from either window updates the other window's values and dirty state. The matrix toolbar's **Open Selected** button opens or focuses this editor for each selected row, showing any unsaved matrix edits.
 
 The matrix offers **Save All**, **Save Selected**, **Revert Selected** and **Revert All**. Revert confirms the number of dirty files before reloading them from disk. Save All prepares all dirty rows first, reports validation errors and warnings together, then performs one source-control preflight and batch checkout. Files that cannot save remain dirty while other eligible files may save. The result notification reports **Saved X of Y** and provides **View details** for per-file outcomes and reasons. Files read-only on disk are handled in one Make Writable, Skip or Cancel dialog. Cancel does not undo checkouts already completed during the earlier source-control preflight. Read-only content-root detection is not implemented yet; the write-permission check currently handles the on-disk read-only attribute only. Each file saves through its own serializer, so mixed JSON, XML and YAML selections retain their formats.
 

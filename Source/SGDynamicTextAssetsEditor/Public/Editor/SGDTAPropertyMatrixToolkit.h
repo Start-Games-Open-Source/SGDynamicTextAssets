@@ -194,6 +194,13 @@ private:
     /** Reverts every dirty row by reloading it through the registry. */
     void RevertAll();
 
+    /**
+     * Opens or focuses a single DTA editor for each selected DTA, in grid order. The editor shares the
+     * matrix's object, so it shows unsaved matrix edits. Confirms first above the bulk-open threshold.
+     */
+    void OpenSelected();
+
+    bool CanOpenSelected() const;
     bool CanSaveAll() const;
     bool CanSaveSelected() const;
     bool CanRevertSelected() const;

@@ -22,7 +22,7 @@
 
 ### Editor Tools
 - [Dynamic Text Asset Browser](Editor/DynamicTextAssetBrowser.md): Browsing, creating, duplicating, renaming, deleting, validation, source-control visuals and Revision Control submenu
-  - [Property Matrix](Editor/DynamicTextAssetBrowser.md#property-matrix): Open mixed DTA selections, pin columns, Save All and Revert
+  - [Property Matrix](Editor/DynamicTextAssetBrowser.md#property-matrix): Open mixed DTA selections, pin columns, open selected rows in DTA editors, Save All and Revert
   - [Tile Status Overlays](Editor/DynamicTextAssetBrowser.md#tile-status-overlays): Source-control badge and unsaved-change star on each tile
   - [Revision Control Submenu](Editor/DynamicTextAssetBrowser.md#revision-control-submenu): Refresh, Mark For Add, Check In, History, Diff Against Depot, Revert
 - [Dynamic Text Asset Editor](Editor/DynamicTextAssetEditor.md): Property editing, saving, reverting, Raw View, Revision Control toolbar and status indicator

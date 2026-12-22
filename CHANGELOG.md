@@ -8,6 +8,7 @@
 - Added **Edit in Property Matrix** to the DTA browser context menu and toolbar, and the `SGDTA.PropertyMatrix <path>` developer console command.
 - Added **Save All**, **Save Selected**, **Revert Selected** and **Revert All** to the matrix. Save All reports validation errors and warnings in one dialog grouped by file, runs one source-control preflight and batch checkout, and resolves files that are read-only on disk in one Make Writable, Skip or Cancel dialog. Saving is partial-success, and the result notification reports **Saved X of Y** with per-file details.
 - Added a close prompt for matrices with unsaved DTAs that offers Save All, Revert or Cancel.
+- Added **Open Selected** to the matrix toolbar. It opens each selected row in its own DTA editor, or focuses the editor already open for it, and the editor shows the matrix's unsaved edits. Opening more than 10 DTAs asks for confirmation, as the browser's Open action does.
 - Added multi-object support to the plugin's property customizations (DTA reference, asset type ID, class ID, serializer format and DTA ID), so the matrix Details view edits every selected DTA. Identity fields stay read-only and show **Multiple values** when they differ.
 - Added Property Matrix automation tests under `Plugins.StartGames.SGDynamicTextAssets.Editor.PropertyMatrix`.
 

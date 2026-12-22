@@ -32,4 +32,11 @@ public:
 	 * tuned independently. Matches SCC_BADGE_SIZE (16.0f) today for visual symmetry.
 	 */
 	static constexpr float DIRTY_BADGE_SIZE = 16.0f;
+
+	/**
+	 * Opening more than this many DTAs in single editors at once asks for confirmation first, so an accidental
+	 * selection does not flood the editor with tabs. Used by the browser's Open action and the Property
+	 * Matrix's Open Selected action.
+	 */
+	static constexpr int32 BULK_OPEN_WARNING_THRESHOLD = 10;
 };

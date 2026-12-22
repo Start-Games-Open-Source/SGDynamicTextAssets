@@ -13,6 +13,7 @@
 #include "Editor/SGDTAWritePipeline.h"
 #include "Editor/SSGDTAPropertyMatrixPinTree.h"
 #include "Management/SGDTAFileManager.h"
+#include "Management/SGDynamicTextAssetRegistry.h"
 #include "CoreGlobals.h"
 #include "Framework/Application/SlateApplication.h"
 #include "Framework/Docking/TabManager.h"
@@ -46,6 +47,7 @@
 #include "Serialization/SGDTASerializer.h"
 #include "SGDTAEditorLogs.h"
 #include "Styling/AppStyle.h"
+#include "Utilities/SGDTAEditorConstants.h"
 #include "Utilities/SGDTASourceControl.h"
 #include "UObject/Class.h"
 #include "UObject/EnumProperty.h"
@@ -790,6 +792,64 @@ namespace
             }
         }
         return objects;
+    }
+
+    /**
+     * Returns the matrix-held instance of each selected DTA once: visible rows in grid order, then selected rows
+     * hidden by property breadcrumbs in handle order. Selected rows the matrix does not hold are left out.
+     */
+    TArray<TSharedRef<FSGDTAOpenInstance>> GetSelectedMatrixInstances(IPropertyTable& Table,
+        const TArray<TSharedPtr<FSGDTAOpenInstanceHandle>>& Handles)
+    {
+        TArray<TSharedRef<FSGDTAOpenInstance>> selectedInstances;
+        const TSet<TObjectKey<UObject>> selectedObjects = GetSelectedMatrixObjects(Table.GetSelectedRows());
+        if (selectedObjects.IsEmpty())
+        {
+            return selectedInstances;
+        }
+
+        TMap<TObjectKey<UObject>, TSharedPtr<FSGDTAOpenInstance>> pending;
+        for (const TSharedPtr<FSGDTAOpenInstanceHandle>& handle : Handles)
+        {
+            const TSharedPtr<FSGDTAOpenInstance> instance = handle.IsValid() ? handle->GetInstance() : nullptr;
+            if (!instance.IsValid())
+            {
+                continue;
+            }
+
+            const TObjectKey<UObject> objectKey(instance->GetEditedObject());
+            if (selectedObjects.Contains(objectKey))
+            {
+                pending.Add(objectKey, instance);
+            }
+        }
+
+        // A breadcrumb can show several array elements belonging to the same object.
+        selectedInstances.Reserve(pending.Num());
+        const auto appendSelectedObject = [&pending, &selectedInstances](UObject* Object)
+        {
+            TSharedPtr<FSGDTAOpenInstance> instance;
+            if (IsValid(Object) && pending.RemoveAndCopyValue(TObjectKey<UObject>(Object), instance))
+            {
+                selectedInstances.Emplace(instance.ToSharedRef());
+            }
+        };
+
+        for (const TSharedRef<IPropertyTableRow>& row : Table.GetRows())
+        {
+            appendSelectedObject(row->GetDataSource()->AsUObject().Get());
+        }
+
+        for (const TSharedPtr<FSGDTAOpenInstanceHandle>& handle : Handles)
+        {
+            if (pending.IsEmpty())
+            {
+                break;
+            }
+            const TSharedPtr<FSGDTAOpenInstance> instance = handle.IsValid() ? handle->GetInstance() : nullptr;
+            appendSelectedObject(instance.IsValid() ? instance->GetEditedObject() : nullptr);
+        }
+        return selectedInstances;
     }
 
     TSharedPtr<FSGDTAOpenInstance> GetDirtyMatrixInstance(const TSharedPtr<FSGDTAOpenInstanceHandle>& Handle)
@@ -1754,6 +1814,17 @@ void FSGDTAPropertyMatrixToolkit::Initialize(const TArray<TSharedPtr<FSGDTAOpenI
         nullptr,
         FToolBarExtensionDelegate::CreateLambda([this](FToolBarBuilder& toolbarBuilder)
         {
+            toolbarBuilder.BeginSection("SGDTAMatrixOpen");
+            toolbarBuilder.AddToolBarButton(
+                FUIAction(
+                    FExecuteAction::CreateSP(this, &FSGDTAPropertyMatrixToolkit::OpenSelected),
+                    FCanExecuteAction::CreateSP(this, &FSGDTAPropertyMatrixToolkit::CanOpenSelected)),
+                NAME_None,
+                INVTEXT("Open Selected"),
+                INVTEXT("Open each selected row in its own DTA editor, or focus the editor already open for it"),
+                FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.Edit"));
+            toolbarBuilder.EndSection();
+
             toolbarBuilder.BeginSection("SGDTAMatrixSave");
             toolbarBuilder.AddToolBarButton(
                 FUIAction(
@@ -2613,6 +2684,88 @@ void FSGDTAPropertyMatrixToolkit::UpdateWindowTitle()
     {
         ownerTab->SetLabel(GetToolkitName());
     }
+}
+
+void FSGDTAPropertyMatrixToolkit::OpenSelected()
+{
+    TRACE_CPUPROFILER_EVENT_SCOPE(FSGDTAPropertyMatrixToolkit::OpenSelected);
+
+    if (!PropertyTable.IsValid())
+    {
+        return;
+    }
+
+    const TArray<TSharedRef<FSGDTAOpenInstance>> selectedInstances =
+        GetSelectedMatrixInstances(*PropertyTable, InstanceHandles);
+    if (selectedInstances.IsEmpty())
+    {
+        return;
+    }
+
+    // Toolbar buttons do not take focus, so commit a value still being typed before an editor shows it.
+    CommitFocusedMatrixEdit(this);
+
+    if (selectedInstances.Num() > FSGDynamicTextAssetEditorConstants::BULK_OPEN_WARNING_THRESHOLD)
+    {
+        const FText message = FText::Format(
+            INVTEXT("Open {0} dynamic text assets? This will open {0} editor tabs."),
+            FText::AsNumber(selectedInstances.Num()));
+
+        const EAppReturnType::Type result = FMessageDialog::Open(
+            EAppMsgType::OkCancel,
+            message,
+            INVTEXT("Open Multiple Dynamic Text Assets"));
+
+        if (result != EAppReturnType::Ok)
+        {
+            return;
+        }
+    }
+
+    const USGDynamicTextAssetRegistry* typeRegistry = USGDynamicTextAssetRegistry::Get();
+    int32 requestedCount = 0;
+    for (const TSharedRef<FSGDTAOpenInstance>& instance : selectedInstances)
+    {
+        UObject* object = instance->GetEditedObject();
+        if (!IsValid(object))
+        {
+            UE_LOG(LogSGDynamicTextAssetsEditor, Warning,
+                TEXT("FSGDTAPropertyMatrixToolkit::OpenSelected: Skipped FilePath(%s) because the registry no longer holds its object"),
+                *instance->GetPathKey());
+            continue;
+        }
+
+        // The live path key follows a rename or format conversion, and the live class follows a class
+        // replacement, so no disk read is needed.
+        UClass* objectClass = object->GetClass();
+        const FSGDynamicTextAssetTypeId typeId = typeRegistry
+            ? typeRegistry->GetTypeIdForClass(objectClass)
+            : FSGDynamicTextAssetTypeId::INVALID_TYPE_ID;
+        FSGDynamicTextAssetEditorToolkit::OpenEditor(instance->GetPathKey(), objectClass, typeId);
+        ++requestedCount;
+    }
+
+    UE_LOG(LogSGDynamicTextAssetsEditor, Log,
+        TEXT("FSGDTAPropertyMatrixToolkit::OpenSelected: Requested RequestedCount(%d) of SelectedCount(%d) dynamic text asset editor(s)"),
+        requestedCount, selectedInstances.Num());
+}
+
+bool FSGDTAPropertyMatrixToolkit::CanOpenSelected() const
+{
+    if (!PropertyTable.IsValid())
+    {
+        return false;
+    }
+    const TSet<TObjectKey<UObject>> selectedObjects = GetSelectedMatrixObjects(PropertyTable->GetSelectedRows());
+    if (selectedObjects.IsEmpty())
+    {
+        return false;
+    }
+    return InstanceHandles.ContainsByPredicate([&selectedObjects](const TSharedPtr<FSGDTAOpenInstanceHandle>& Handle)
+    {
+        const TSharedPtr<FSGDTAOpenInstance> instance = Handle.IsValid() ? Handle->GetInstance() : nullptr;
+        return instance.IsValid() && selectedObjects.Contains(TObjectKey<UObject>(instance->GetEditedObject()));
+    });
 }
 
 bool FSGDTAPropertyMatrixToolkit::CanSaveAll() const
