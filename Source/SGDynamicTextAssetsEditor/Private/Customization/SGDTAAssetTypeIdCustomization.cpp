@@ -7,12 +7,14 @@
 #include "HAL/PlatformApplicationMisc.h"
 #include "Input/Reply.h"
 #include "Management/SGDynamicTextAssetRegistry.h"
+#include "PropertyHandle.h"
 #include "SGDTAEditorLogs.h"
 #include "Widgets/SSGDTAClassPicker.h"
 #include "Widgets/Images/SImage.h"
 #include "Widgets/Input/SButton.h"
 #include "Widgets/Layout/SBox.h"
 #include "Widgets/Notifications/SNotificationList.h"
+#include "Widgets/SOverlay.h"
 #include "Widgets/Text/STextBlock.h"
 
 #define LOCTEXT_NAMESPACE "SGDTAAssetTypeIdCustomization"
@@ -27,13 +29,15 @@ void FSGDTAAssetTypeIdCustomization::CustomizeHeader(TSharedRef<IPropertyHandle>
 	IPropertyTypeCustomizationUtils& CustomizationUtils)
 {
 	StructPropertyHandle = PropertyHandle;
+	StructPropertyHandle->SetOnPropertyValueChanged(
+		FSimpleDelegate::CreateSP(this, &FSGDTAAssetTypeIdCustomization::OnPropertyValueChanged));
 
 	// Read current value to resolve initial class
 	ReadCurrentValue();
 
 	// Resolve the initial class from the current type ID
 	UClass* initialClass = nullptr;
-	if (CurrentTypeId.IsValid())
+	if (CurrentTypeId.IsValid() && !bHasMultipleValues)
 	{
 		if (USGDynamicTextAssetRegistry* registry = USGDynamicTextAssetRegistry::Get())
 		{
@@ -57,10 +61,33 @@ void FSGDTAAssetTypeIdCustomization::CustomizeHeader(TSharedRef<IPropertyHandle>
 			.FillWidth(1.0f)
 			.VAlign(VAlign_Center)
 			[
-				SAssignNew(ClassPicker, SSGDynamicTextAssetClassPicker)
-				.InitialClass(initialClass)
-				.bShowNoneOption(true)
-				.OnClassSelected(this, &FSGDTAAssetTypeIdCustomization::OnClassPicked)
+				SNew(SOverlay)
+				.ToolTipText(this, &FSGDTAAssetTypeIdCustomization::GetCurrentTooltipText)
+
+				+ SOverlay::Slot()
+				[
+					SAssignNew(ClassPicker, SSGDynamicTextAssetClassPicker)
+					.InitialClass(initialClass)
+					.bShowNoneOption(true)
+					.OnClassSelected(this, &FSGDTAAssetTypeIdCustomization::OnClassPicked)
+				]
+
+				+ SOverlay::Slot()
+				.HAlign(HAlign_Left)
+				.VAlign(VAlign_Center)
+				.Padding(8.0f, 0.0f, 0.0f, 0.0f)
+				[
+					SNew(STextBlock)
+					.Text(INVTEXT("Multiple Values"))
+					.Visibility_Lambda([this]()
+					{
+						if (bHasMultipleValues)
+						{
+							return EVisibility::HitTestInvisible;
+						}
+						return EVisibility::Collapsed;
+					})
+				]
 			]
 
 			// Copy ID button
@@ -116,6 +143,8 @@ void FSGDTAAssetTypeIdCustomization::CustomizeHeader(TSharedRef<IPropertyHandle>
 				]
 			]
 		];
+
+	RefreshButtonStates();
 }
 
 void FSGDTAAssetTypeIdCustomization::CustomizeChildren(TSharedRef<IPropertyHandle> PropertyHandle,
@@ -137,7 +166,11 @@ void FSGDTAAssetTypeIdCustomization::OnClassPicked(UClass* NewClass)
 		}
 	}
 
-	WriteValue(newTypeId);
+	if (!WriteValue(newTypeId))
+	{
+		OnPropertyValueChanged();
+		return;
+	}
 
 	UE_LOG(LogSGDynamicTextAssetsEditor, Verbose, TEXT("Asset type customization: picked %s (%s)"),
 		NewClass ? *NewClass->GetName() : TEXT("None"),
@@ -146,6 +179,11 @@ void FSGDTAAssetTypeIdCustomization::OnClassPicked(UClass* NewClass)
 
 FText FSGDTAAssetTypeIdCustomization::GetCurrentDisplayText() const
 {
+	if (bHasMultipleValues)
+	{
+		return INVTEXT("Multiple Values");
+	}
+
 	if (!CurrentTypeId.IsValid())
 	{
 		return INVTEXT("None");
@@ -165,6 +203,11 @@ FText FSGDTAAssetTypeIdCustomization::GetCurrentDisplayText() const
 
 FText FSGDTAAssetTypeIdCustomization::GetCurrentTooltipText() const
 {
+	if (bHasMultipleValues)
+	{
+		return INVTEXT("The selected objects have different asset type IDs.");
+	}
+
 	if (!CurrentTypeId.IsValid())
 	{
 		return INVTEXT("No asset type selected");
@@ -189,7 +232,11 @@ FText FSGDTAAssetTypeIdCustomization::GetCurrentTooltipText() const
 
 FReply FSGDTAAssetTypeIdCustomization::OnClearClicked()
 {
-	WriteValue(FSGDynamicTextAssetTypeId::INVALID_TYPE_ID);
+	if (!WriteValue(FSGDynamicTextAssetTypeId::INVALID_TYPE_ID))
+	{
+		OnPropertyValueChanged();
+		return FReply::Handled();
+	}
 
 	// Update the picker to show None
 	if (ClassPicker.IsValid())
@@ -203,6 +250,11 @@ FReply FSGDTAAssetTypeIdCustomization::OnClearClicked()
 
 FReply FSGDTAAssetTypeIdCustomization::OnCopyIdClicked()
 {
+	if (bHasMultipleValues)
+	{
+		return FReply::Handled();
+	}
+
 	if (CurrentTypeId.IsValid())
 	{
 		FPlatformApplicationMisc::ClipboardCopy(*CurrentTypeId.ToString());
@@ -228,7 +280,11 @@ FReply FSGDTAAssetTypeIdCustomization::OnPasteClicked()
 	FSGDynamicTextAssetTypeId parsedTypeId = FSGDynamicTextAssetTypeId::FromString(clipboardText);
 	if (parsedTypeId.IsValid())
 	{
-		WriteValue(parsedTypeId);
+		if (!WriteValue(parsedTypeId))
+		{
+			OnPropertyValueChanged();
+			return FReply::Handled();
+		}
 
 		// Update the picker to reflect the pasted value
 		if (ClassPicker.IsValid())
@@ -277,59 +333,136 @@ FReply FSGDTAAssetTypeIdCustomization::OnPasteClicked()
 void FSGDTAAssetTypeIdCustomization::ReadCurrentValue()
 {
 	CurrentTypeId = FSGDynamicTextAssetTypeId::INVALID_TYPE_ID;
+	bHasMultipleValues = false;
 
 	if (!StructPropertyHandle.IsValid())
 	{
 		return;
 	}
-
-	// Read the FSGDynamicTextAssetTypeId struct directly via raw data access
-	TArray<void*> rawData;
-	StructPropertyHandle->AccessRawData(rawData);
-
-	if (rawData.Num() > 0 && rawData[0] != nullptr)
+	if (!StructPropertyHandle->IsValidHandle())
 	{
-		CurrentTypeId = *static_cast<FSGDynamicTextAssetTypeId*>(rawData[0]);
+		return;
+	}
+
+	void* valueAddress = nullptr;
+	const FPropertyAccess::Result accessResult = StructPropertyHandle->GetValueData(valueAddress);
+	if (accessResult == FPropertyAccess::Success && valueAddress)
+	{
+		CurrentTypeId = *static_cast<FSGDynamicTextAssetTypeId*>(valueAddress);
+		RefreshButtonStates();
+		return;
+	}
+
+	TArray<const void*> rawData;
+	StructPropertyHandle->AccessRawData(rawData);
+	if (!rawData.IsEmpty())
+	{
+		if (rawData[0] == nullptr)
+		{
+			if (rawData.Num() > 1)
+			{
+				bHasMultipleValues = true;
+			}
+		}
+		else
+		{
+			CurrentTypeId = *static_cast<const FSGDynamicTextAssetTypeId*>(rawData[0]);
+			for (int32 index = 1; index < rawData.Num(); ++index)
+			{
+				if (rawData[index] == nullptr)
+				{
+					bHasMultipleValues = true;
+					continue;
+				}
+
+				if (*static_cast<const FSGDynamicTextAssetTypeId*>(rawData[index]) != CurrentTypeId)
+				{
+					bHasMultipleValues = true;
+				}
+			}
+		}
+	}
+	if (accessResult == FPropertyAccess::MultipleValues)
+	{
+		bHasMultipleValues = true;
 	}
 
 	RefreshButtonStates();
 }
 
-void FSGDTAAssetTypeIdCustomization::WriteValue(const FSGDynamicTextAssetTypeId& NewTypeId)
+void FSGDTAAssetTypeIdCustomization::OnPropertyValueChanged()
+{
+	ReadCurrentValue();
+
+	UClass* selectedClass = nullptr;
+	if (CurrentTypeId.IsValid() && !bHasMultipleValues)
+	{
+		if (USGDynamicTextAssetRegistry* registry = USGDynamicTextAssetRegistry::Get())
+		{
+			selectedClass = registry->ResolveClassForTypeId(CurrentTypeId);
+		}
+	}
+
+	if (ClassPicker.IsValid())
+	{
+		ClassPicker->SetSelectedClass(selectedClass);
+	}
+}
+
+bool FSGDTAAssetTypeIdCustomization::WriteValue(const FSGDynamicTextAssetTypeId& NewTypeId)
 {
 	if (!StructPropertyHandle.IsValid())
 	{
-		return;
+		UE_LOG(LogSGDynamicTextAssetsEditor, Warning,
+			TEXT("FSGDTAAssetTypeIdCustomization::WriteValue: StructPropertyHandle is invalid"));
+		return false;
 	}
-
-	StructPropertyHandle->NotifyPreChange();
-
-	TArray<void*> rawData;
-	StructPropertyHandle->AccessRawData(rawData);
-
-	if (rawData.Num() > 0 && rawData[0] != nullptr)
+	if (!StructPropertyHandle->IsValidHandle())
 	{
-		*static_cast<FSGDynamicTextAssetTypeId*>(rawData[0]) = NewTypeId;
+		UE_LOG(LogSGDynamicTextAssetsEditor, Warning,
+			TEXT("FSGDTAAssetTypeIdCustomization::WriteValue: StructPropertyHandle is not a valid handle"));
+		return false;
 	}
 
-	StructPropertyHandle->NotifyPostChange(EPropertyChangeType::ValueSet);
+	const FPropertyAccess::Result writeResult =
+		StructPropertyHandle->SetValueFromFormattedString(NewTypeId.ToString());
+	if (writeResult != FPropertyAccess::Success)
+	{
+		UE_LOG(LogSGDynamicTextAssetsEditor, Warning,
+			TEXT("FSGDTAAssetTypeIdCustomization::WriteValue: SetValueFromFormattedString failed with result(%d)"),
+			static_cast<int32>(writeResult));
+		return false;
+	}
+
 	CurrentTypeId = NewTypeId;
+	bHasMultipleValues = false;
 
 	RefreshButtonStates();
+	return true;
 }
 
 void FSGDTAAssetTypeIdCustomization::RefreshButtonStates()
 {
 	const bool bHasValidId = CurrentTypeId.IsValid();
+	bool bCanClear = bHasValidId;
+	if (bHasMultipleValues)
+	{
+		bCanClear = true;
+	}
 
 	if (CopyIdButton.IsValid())
 	{
-		CopyIdButton->SetEnabled(bHasValidId);
+		bool bCanCopy = bHasValidId;
+		if (bHasMultipleValues)
+		{
+			bCanCopy = false;
+		}
+		CopyIdButton->SetEnabled(bCanCopy);
 	}
 
 	if (ClearButton.IsValid())
 	{
-		ClearButton->SetEnabled(bHasValidId);
+		ClearButton->SetEnabled(bCanClear);
 	}
 }
 

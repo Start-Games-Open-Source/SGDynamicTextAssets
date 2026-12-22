@@ -7,6 +7,7 @@
 #include "IPropertyTypeCustomization.h"
 
 class FReply;
+class SButton;
 
 /**
  * Property type customization for FSGDynamicTextAssetId.
@@ -42,6 +43,15 @@ private:
 	/** Called when the copy button is clicked. */
 	FReply OnCopyClicked();
 
+	void OnPropertyValueChanged();
+
+	void ReadCurrentValue();
+
 	/** The property handle for the FSGDynamicTextAssetId struct. */
 	TSharedPtr<IPropertyHandle> StructPropertyHandle = nullptr;
+
+	/** Copy button is disabled when selected IDs differ. */
+	TSharedPtr<SButton> CopyIdButton = nullptr;
+
+	uint8 bHasMultipleValues : 1 = false;
 };

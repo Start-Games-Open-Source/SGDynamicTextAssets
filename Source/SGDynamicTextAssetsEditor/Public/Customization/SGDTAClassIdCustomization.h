@@ -64,8 +64,10 @@ private:
 	/** Reads the current FSGDTAClassId value from the property handle */
 	void ReadCurrentValue();
 
+	void OnPropertyValueChanged();
+
 	/** Writes an updated FSGDTAClassId back to the property handle */
-	void WriteValue(const FSGDTAClassId& NewClassId);
+	bool WriteValue(const FSGDTAClassId& NewClassId);
 
 	/** Updates button enabled states from current values */
 	void RefreshButtonStates();
@@ -75,6 +77,8 @@ private:
 
 	/** Currently selected class ID */
 	FSGDTAClassId CurrentClassId;
+
+	uint8 bHasMultipleValues : 1 = false;
 
 	/** Base class filter resolved from meta tag */
 	TObjectPtr<UClass> FilterBaseClass = nullptr;

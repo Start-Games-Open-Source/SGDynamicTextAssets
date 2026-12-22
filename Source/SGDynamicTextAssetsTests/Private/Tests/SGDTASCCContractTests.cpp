@@ -18,6 +18,7 @@
 #include "Core/SGDynamicTextAssetId.h"
 #include "Editor.h"
 #include "Editor/SGDTAEditorToolkit.h"
+#include "Editor/SGDTAOpenInstanceRegistry.h"
 #include "SGDTAScanSubsystem.h"
 #include "Statics/SGDTAConstants.h"
 #include "Subsystems/AssetEditorSubsystem.h"
@@ -2105,6 +2106,22 @@ bool FSGDTACache_Rename_MovesOpenEditor::RunTest(const FString& Parameters)
     TestTrue(TEXT("The renamed file header is valid"), renamedInfo.bIsValid);
     TestEqual(TEXT("The toolkit format version matches the renamed file header"),
         fixture.GetEditorLoadedFileFormatVersion().ToString(), renamedInfo.FileFormatVersion.ToString());
+
+    // Only the in-memory object carries the TestName Arrange set, so finding it proves the entry kept its object.
+    bool bEntryFollowedRename = false;
+    if (FSGDTAOpenInstanceRegistry::IsAvailable())
+    {
+        const FSGDTAOpenInstanceRegistry& registry = FSGDTAOpenInstanceRegistry::Get();
+        const TSharedPtr<FSGDTAOpenInstance> renamedEntry = registry.FindInstance(newPath);
+        const USGDynamicTextAssetUnitTest* renamedObject = renamedEntry.IsValid()
+            ? Cast<USGDynamicTextAssetUnitTest>(renamedEntry->GetEditedObject())
+            : nullptr;
+        if (renamedObject && !registry.FindInstance(oldPath).IsValid())
+        {
+            bEntryFollowedRename = renamedEntry->IsDirty() && renamedObject->TestName == TEXT("OnlyInDirtyTab");
+        }
+    }
+    TestTrue(TEXT("The registry entry was re-keyed and kept its edited object and dirty flag"), bEntryFollowedRename);
     return true;
 }
 
@@ -2147,6 +2164,21 @@ bool FSGDTACache_Convert_SavesClosedEditFirst::RunTest(const FString& Parameters
     TestFalse(TEXT("No dirty entry under the old extension"), FSGDynamicTextAssetEditorToolkit::HasOpenEditorWithUnsavedChanges(fixture.Path));
     TestFalse(TEXT("The converted file needs no further save"), FSGDynamicTextAssetEditorToolkit::HasOpenEditorWithUnsavedChanges(fixture.NewPath));
     TestFalse(TEXT("The old format no longer exists"), FSGDynamicTextAssetFileManager::FileExists(fixture.Path));
+
+    // The pre-save already consumed the entry, so the registry must keep nothing under the old extension
+    // and must not bring an unsaved edit back under the new one.
+    bool bRegistryFollowedConvert = false;
+    if (FSGDTAOpenInstanceRegistry::IsAvailable())
+    {
+        const FSGDTAOpenInstanceRegistry& registry = FSGDTAOpenInstanceRegistry::Get();
+        const TSharedPtr<FSGDTAOpenInstance> convertedEntry = registry.FindInstance(fixture.NewPath);
+        if (!registry.FindInstance(fixture.Path).IsValid())
+        {
+            bRegistryFollowedConvert = !convertedEntry.IsValid() || !convertedEntry->IsDirty();
+        }
+    }
+    TestTrue(TEXT("The registry keeps no entry under the old extension and no unsaved edit under the new one"),
+        bRegistryFollowedConvert);
     return true;
 }
 
@@ -2197,7 +2229,8 @@ bool FSGDTACache_PreSaveFailure_RetainsClosedEdit::RunTest(const FString& Parame
         return false;
     }
     AddExpectedError(TEXT("WriteRawFileContents: Failed to write file"), EAutomationExpectedErrorFlags::Contains, 1);
-    AddExpectedError(TEXT("WriteEditedAsset: Failed to write FilePath"), EAutomationExpectedErrorFlags::Contains, 1);
+    AddExpectedErrorPlain(FString::Printf(TEXT("Failed to write FilePath(%s)"), *FPaths::ConvertRelativePathToFull(fixture.Path)),
+        EAutomationExpectedErrorFlags::Contains, 1);
     const bool bPreSaveSucceeded = FSGDynamicTextAssetEditorToolkit::SaveOpenEditor(fixture.Path);
     platformFile.SetReadOnly(*fixture.Path, false);
 
@@ -2279,7 +2312,8 @@ bool FSGDTACache_ShutdownSaveFailure_RetainsEntry::RunTest(const FString& Parame
     };
 
     AddExpectedError(TEXT("WriteRawFileContents: Failed to write file"), EAutomationExpectedErrorFlags::Contains, 1);
-    AddExpectedError(TEXT("WriteEditedAsset: Failed to write FilePath"), EAutomationExpectedErrorFlags::Contains, 1);
+    AddExpectedErrorPlain(FString::Printf(TEXT("Failed to write FilePath(%s)"), *FPaths::ConvertRelativePathToFull(fixture.Path)),
+        EAutomationExpectedErrorFlags::Contains, 1);
     TestFalse(TEXT("A read-only closed edit fails the shutdown save"),
         fixture.SavePendingEdits(fixture.Path, /*bSkipValidation*/ true));
     TestTrue(TEXT("The failed shutdown save retains the cached entry"), fixture.HasCachedEdit(fixture.Path));
@@ -2557,7 +2591,7 @@ bool FSGDTACache_SaveRefusesDifferentGuid::RunTest(const FString& Parameters)
     TestTrue(TEXT("The replacement file has a different identity"), replacementId != fixture.Id);
 
     AddExpectedErrorPlain(
-        FString::Printf(TEXT("FSGDynamicTextAssetEditorToolkit::WriteEditedAsset: Refusing to overwrite a different asset FilePath(%s)"),
+        FString::Printf(TEXT("Refusing to overwrite a different asset FilePath(%s)"),
             *FPaths::ConvertRelativePathToFull(fixture.Path)),
         EAutomationExpectedErrorFlags::Contains, 1);
     TestFalse(TEXT("Saving refuses to overwrite a different asset"),

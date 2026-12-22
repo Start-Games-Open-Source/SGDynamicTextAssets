@@ -15,6 +15,7 @@ public class SGDynamicTextAssetsEditor : ModuleRules
             "Engine",
             "PropertyEditor",
             "Slate",
+            "UnrealEd",
             "SGDynamicTextAssetsRuntime"
         });
 
@@ -22,7 +23,6 @@ public class SGDynamicTextAssetsEditor : ModuleRules
         {
             "ApplicationCore",
             "DeveloperSettings",
-            "UnrealEd",
             "SlateCore",
             "EditorStyle",
             "EditorSubsystem",

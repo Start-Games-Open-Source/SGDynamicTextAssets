@@ -94,4 +94,12 @@ PropertyModule.RegisterCustomClassLayout(
         &FSGDTADetailCustomization::MakeInstance));
 ```
 
+### Multiple Object Details
+
+The Property Matrix Details view can customize several DTAs at once. The identity fields `DynamicTextAssetId`, `UserFacingId` and `Version` remain read-only. For a multi-object selection, the identity block displays **Multiple values** rather than presenting one object's value as though it applied to all. It also shows read-only class and file-path rows to help distinguish the selection.
+
+The plugin's editable custom property controls handle Unreal's multiple-value state and write through property handles for the selected objects. The `FSGDynamicTextAssetRef` customization displays **Multiple Values** when the selected reference IDs differ, disables ambiguous Open and Copy actions, and applies reference selection, Clear and Paste to the selected property handles. The asset type ID, class ID and serializer format controls similarly handle mixed values; serializer bitmask toggles change the selected bit while preserving each object's other bits. The dynamic text asset ID customization stays read-only and disables copying when the selected IDs differ.
+
+The engine property table determines which properties are shared across mixed classes. A property absent from a row's class has no value in that row. See [Property Matrix](DynamicTextAssetBrowser.md#property-matrix) for the grid, pinning and save workflow.
+
 [Back to Table of Contents](../TableOfContents.md)

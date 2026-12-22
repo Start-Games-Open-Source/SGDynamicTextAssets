@@ -5,6 +5,7 @@
 #include "DetailWidgetRow.h"
 #include "Management/SGDTAFileManager.h"
 #include "Serialization/SGDTASerializer.h"
+#include "SGDTAEditorLogs.h"
 #include "Widgets/Images/SImage.h"
 #include "Framework/MultiBox/MultiBoxBuilder.h"
 #include "Widgets/Input/SComboButton.h"
@@ -131,6 +132,7 @@ void FSGDTASerializerFormatCustomization::OnPropertyValueChanged()
 {
 	if (bIsBitmaskMode)
 	{
+		ReadCurrentValue();
 		ReadBitmaskValues();
 		RefreshBitmaskSummary();
 	}
@@ -144,42 +146,90 @@ void FSGDTASerializerFormatCustomization::OnPropertyValueChanged()
 void FSGDTASerializerFormatCustomization::ReadCurrentValue()
 {
 	CurrentFormat = FSGDTASerializerFormat();
+	bHasMultipleValues = false;
 
 	if (!StructPropertyHandle.IsValid())
 	{
 		return;
 	}
-
-	TArray<void*> rawData;
-	StructPropertyHandle->AccessRawData(rawData);
-
-	if (!rawData.IsEmpty() && rawData[0] != nullptr)
+	if (!StructPropertyHandle->IsValidHandle())
 	{
-		CurrentFormat = *static_cast<FSGDTASerializerFormat*>(rawData[0]);
+		return;
+	}
+
+	void* valueAddress = nullptr;
+	const FPropertyAccess::Result accessResult = StructPropertyHandle->GetValueData(valueAddress);
+	if (accessResult == FPropertyAccess::Success && valueAddress)
+	{
+		CurrentFormat = *static_cast<FSGDTASerializerFormat*>(valueAddress);
+		return;
+	}
+
+	TArray<const void*> rawData;
+	StructPropertyHandle->AccessRawData(rawData);
+	if (!rawData.IsEmpty())
+	{
+		if (rawData[0] == nullptr)
+		{
+			if (rawData.Num() > 1)
+			{
+				bHasMultipleValues = true;
+			}
+		}
+		else
+		{
+			CurrentFormat = *static_cast<const FSGDTASerializerFormat*>(rawData[0]);
+			for (int32 index = 1; index < rawData.Num(); ++index)
+			{
+				if (rawData[index] == nullptr)
+				{
+					bHasMultipleValues = true;
+					continue;
+				}
+
+				if (*static_cast<const FSGDTASerializerFormat*>(rawData[index]) != CurrentFormat)
+				{
+					bHasMultipleValues = true;
+				}
+			}
+		}
+	}
+	if (accessResult == FPropertyAccess::MultipleValues)
+	{
+		bHasMultipleValues = true;
 	}
 }
 
-void FSGDTASerializerFormatCustomization::WriteValue(const FSGDTASerializerFormat& NewFormat)
+bool FSGDTASerializerFormatCustomization::WriteValue(const FSGDTASerializerFormat& NewFormat)
 {
 	if (!StructPropertyHandle.IsValid())
 	{
-		return;
+		UE_LOG(LogSGDynamicTextAssetsEditor, Warning,
+			TEXT("FSGDTASerializerFormatCustomization::WriteValue: StructPropertyHandle is invalid"));
+		return false;
 	}
-
-	StructPropertyHandle->NotifyPreChange();
-
-	TArray<void*> rawData;
-	StructPropertyHandle->AccessRawData(rawData);
-
-	if (!rawData.IsEmpty() && rawData[0] != nullptr)
+	if (!StructPropertyHandle->IsValidHandle())
 	{
-		*static_cast<FSGDTASerializerFormat*>(rawData[0]) = NewFormat;
+		UE_LOG(LogSGDynamicTextAssetsEditor, Warning,
+			TEXT("FSGDTASerializerFormatCustomization::WriteValue: StructPropertyHandle is not a valid handle"));
+		return false;
 	}
 
-	StructPropertyHandle->NotifyPostChange(EPropertyChangeType::ValueSet);
+	const FPropertyAccess::Result writeResult =
+		StructPropertyHandle->SetValueFromFormattedString(NewFormat.ToString());
+	if (writeResult != FPropertyAccess::Success)
+	{
+		UE_LOG(LogSGDynamicTextAssetsEditor, Warning,
+			TEXT("FSGDTASerializerFormatCustomization::WriteValue: SetValueFromFormattedString failed with result(%d)"),
+			static_cast<int32>(writeResult));
+		return false;
+	}
+
 	CurrentFormat = NewFormat;
+	bHasMultipleValues = false;
 
 	RefreshDisplayWidgets();
+	return true;
 }
 
 void FSGDTASerializerFormatCustomization::RefreshDisplayWidgets()
@@ -197,6 +247,11 @@ void FSGDTASerializerFormatCustomization::RefreshDisplayWidgets()
 
 FText FSGDTASerializerFormatCustomization::GetCurrentDisplayText() const
 {
+	if (bHasMultipleValues)
+	{
+		return INVTEXT("Multiple Values");
+	}
+
 	if (!CurrentFormat.IsValid())
 	{
 		return INVTEXT("None");
@@ -215,6 +270,11 @@ FText FSGDTASerializerFormatCustomization::GetCurrentDisplayText() const
 
 FText FSGDTASerializerFormatCustomization::GetCurrentTooltipText() const
 {
+	if (bHasMultipleValues)
+	{
+		return INVTEXT("The selected objects have different serializer formats.");
+	}
+
 	if (!CurrentFormat.IsValid())
 	{
 		return INVTEXT("No serializer format selected");
@@ -233,6 +293,11 @@ FText FSGDTASerializerFormatCustomization::GetCurrentTooltipText() const
 
 const FSlateBrush* FSGDTASerializerFormatCustomization::GetCurrentIconBrush() const
 {
+	if (bHasMultipleValues)
+	{
+		return nullptr;
+	}
+
 	if (!CurrentFormat.IsValid())
 	{
 		return nullptr;
@@ -288,7 +353,14 @@ TSharedRef<ITableRow> FSGDTASerializerFormatCustomization::GenerateListRow(
 	TSharedPtr<FSGDTAFormatEntry> Entry,
 	const TSharedRef<STableViewBase>& OwnerTable)
 {
-	const bool bIsSelected = Entry.IsValid() && Entry->Format == CurrentFormat;
+	bool bIsSelected = false;
+	if (!bHasMultipleValues)
+	{
+		if (Entry.IsValid())
+		{
+			bIsSelected = Entry->Format == CurrentFormat;
+		}
+	}
 
 	return SNew(STableRow<TSharedPtr<FSGDTAFormatEntry>>, OwnerTable)
 		.Padding(FMargin(4.0f, 2.0f))
@@ -333,12 +405,19 @@ TSharedRef<ITableRow> FSGDTASerializerFormatCustomization::GenerateListRow(
 void FSGDTASerializerFormatCustomization::OnListSelectionChanged(
 	TSharedPtr<FSGDTAFormatEntry> SelectedEntry, ESelectInfo::Type SelectInfo)
 {
-	if (!SelectedEntry.IsValid() || SelectInfo == ESelectInfo::Direct)
+	if (!SelectedEntry.IsValid())
+	{
+		return;
+	}
+	if (SelectInfo == ESelectInfo::Direct)
 	{
 		return;
 	}
 
-	WriteValue(SelectedEntry->Format);
+	if (!WriteValue(SelectedEntry->Format))
+	{
+		return;
+	}
 
 	if (ComboButton.IsValid())
 	{
@@ -359,8 +438,12 @@ void FSGDTASerializerFormatCustomization::OnSearchTextChanged(const FText& Searc
 		FilteredFormatEntries.Reset();
 		for (const TSharedPtr<FSGDTAFormatEntry>& entry : AllFormatEntries)
 		{
-			if (entry->Name.ToString().Contains(searchString) ||
-				entry->Extension.Contains(searchString))
+			if (entry->Name.ToString().Contains(searchString))
+			{
+				FilteredFormatEntries.Add(entry);
+				continue;
+			}
+			if (entry->Extension.Contains(searchString))
 			{
 				FilteredFormatEntries.Add(entry);
 			}
@@ -376,6 +459,7 @@ void FSGDTASerializerFormatCustomization::OnSearchTextChanged(const FText& Searc
 void FSGDTASerializerFormatCustomization::BuildBitmaskUI(
 	FDetailWidgetRow& HeaderRow, TSharedRef<IPropertyHandle> PropertyHandle)
 {
+	ReadCurrentValue();
 	ReadBitmaskValues();
 
 	HeaderRow
@@ -456,6 +540,10 @@ void FSGDTASerializerFormatCustomization::ReadBitmaskValues()
 	{
 		return;
 	}
+	if (!StructPropertyHandle->IsValidHandle())
+	{
+		return;
+	}
 
 	// Reset all check states
 	for (TSharedPtr<FSGDTAFormatEntry>& entry : AllFormatEntries)
@@ -466,23 +554,35 @@ void FSGDTASerializerFormatCustomization::ReadBitmaskValues()
 	TArray<void*> rawData;
 	StructPropertyHandle->AccessRawData(rawData);
 
-	if (rawData.IsEmpty() || rawData[0] == nullptr)
+	if (rawData.IsEmpty())
 	{
 		return;
 	}
 
-	// Read the uint32 as a bitmask where each bit corresponds to the format's TypeId
-	const FSGDTASerializerFormat* format = static_cast<FSGDTASerializerFormat*>(rawData[0]);
-	const uint32 bitmask = format->GetTypeId();
-
-	// Each format's TypeId is used as the bit position (1 << TypeId)
 	for (TSharedPtr<FSGDTAFormatEntry>& entry : AllFormatEntries)
 	{
-		if (entry->Format.IsValid())
+		if (!entry->Format.IsValid())
 		{
-			const uint32 formatBit = (1u << entry->Format.GetTypeId());
-			entry->bIsChecked = (bitmask & formatBit) != 0;
+			continue;
 		}
+
+		const uint32 formatBit = (1u << entry->Format.GetTypeId());
+		bool bIsCheckedForAll = true;
+		for (const void* rawValue : rawData)
+		{
+			if (rawValue == nullptr)
+			{
+				bIsCheckedForAll = false;
+				continue;
+			}
+
+			const FSGDTASerializerFormat* format = static_cast<const FSGDTASerializerFormat*>(rawValue);
+			if ((format->GetTypeId() & formatBit) == 0)
+			{
+				bIsCheckedForAll = false;
+			}
+		}
+		entry->bIsChecked = bIsCheckedForAll;
 	}
 }
 
@@ -503,19 +603,85 @@ void FSGDTASerializerFormatCustomization::WriteBitmaskValues()
 		}
 	}
 
-	WriteValue(FSGDTASerializerFormat(bitmask));
+	if (!WriteValue(FSGDTASerializerFormat(bitmask)))
+	{
+		ReadCurrentValue();
+		ReadBitmaskValues();
+		RefreshBitmaskSummary();
+		return;
+	}
 	RefreshBitmaskSummary();
 }
 
 void FSGDTASerializerFormatCustomization::OnToggleBitmaskEntry(int32 Index)
 {
-	if (Index < 0 || Index >= AllFormatEntries.Num())
+	if (Index < 0)
+	{
+		return;
+	}
+	if (Index >= AllFormatEntries.Num())
 	{
 		return;
 	}
 
-	AllFormatEntries[Index]->bIsChecked = !AllFormatEntries[Index]->bIsChecked;
-	WriteBitmaskValues();
+	if (!StructPropertyHandle.IsValid())
+	{
+		return;
+	}
+	if (!StructPropertyHandle->IsValidHandle())
+	{
+		return;
+	}
+
+	const uint32 formatBit = 1u << AllFormatEntries[Index]->Format.GetTypeId();
+	TArray<void*> rawData;
+	StructPropertyHandle->AccessRawData(rawData);
+	if (rawData.IsEmpty())
+	{
+		return;
+	}
+
+	bool bIsCheckedForAll = true;
+	for (const void* rawValue : rawData)
+	{
+		if (rawValue == nullptr)
+		{
+			bIsCheckedForAll = false;
+			continue;
+		}
+
+		const FSGDTASerializerFormat* format = static_cast<const FSGDTASerializerFormat*>(rawValue);
+		if ((format->GetTypeId() & formatBit) == 0)
+		{
+			bIsCheckedForAll = false;
+		}
+	}
+
+	StructPropertyHandle->NotifyPreChange();
+	for (void* rawValue : rawData)
+	{
+		if (rawValue == nullptr)
+		{
+			continue;
+		}
+
+		FSGDTASerializerFormat* format = static_cast<FSGDTASerializerFormat*>(rawValue);
+		uint32 bitmask = format->GetTypeId();
+		if (bIsCheckedForAll)
+		{
+			bitmask &= ~formatBit;
+		}
+		else
+		{
+			bitmask |= formatBit;
+		}
+		*format = FSGDTASerializerFormat(bitmask);
+	}
+	StructPropertyHandle->NotifyPostChange(EPropertyChangeType::ValueSet);
+
+	ReadCurrentValue();
+	ReadBitmaskValues();
+	RefreshBitmaskSummary();
 }
 
 bool FSGDTASerializerFormatCustomization::IsBitmaskEntryChecked(int32 Index) const
@@ -548,6 +714,11 @@ void FSGDTASerializerFormatCustomization::OnClearAllAction()
 
 FText FSGDTASerializerFormatCustomization::GetBitmaskSummaryText() const
 {
+	if (bHasMultipleValues)
+	{
+		return INVTEXT("Multiple Values");
+	}
+
 	int32 checkedCount = 0;
 	int32 totalFormats = 0;
 	TArray<FString> checkedNames;

@@ -67,8 +67,10 @@ private:
 	/** Reads the current FSGDynamicTextAssetTypeId value from the property handle */
 	void ReadCurrentValue();
 
+	void OnPropertyValueChanged();
+
 	/** Writes an updated FSGDynamicTextAssetTypeId back to the property handle */
-	void WriteValue(const FSGDynamicTextAssetTypeId& NewTypeId);
+	bool WriteValue(const FSGDynamicTextAssetTypeId& NewTypeId);
 
 	/** Updates button enabled states from current values */
 	void RefreshButtonStates();
@@ -78,6 +80,8 @@ private:
 
 	/** Currently selected type ID */
 	FSGDynamicTextAssetTypeId CurrentTypeId;
+
+	uint8 bHasMultipleValues : 1 = false;
 
 	/** The reusable class picker widget */
 	TSharedPtr<SSGDynamicTextAssetClassPicker> ClassPicker = nullptr;

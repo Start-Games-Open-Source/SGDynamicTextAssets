@@ -12,6 +12,7 @@
 #include "Management/SGDTASerializerExtenderRegistry.h"
 #include "Management/SGDynamicTextAssetRegistry.h"
 #include "Modules/ModuleManager.h"
+#include "PropertyHandle.h"
 #include "SGDTAEditorLogs.h"
 #include "Widgets/Images/SImage.h"
 #include "Widgets/Input/SButton.h"
@@ -38,11 +39,20 @@ public:
 		const UClass* InClass,
 		TSharedRef<FClassViewerFilterFuncs> InFilterFuncs) override
 	{
-		if (!AllowedBaseClass || !InClass)
+		if (!AllowedBaseClass)
 		{
 			return false;
 		}
-		return InClass->IsChildOf(AllowedBaseClass) && InClass != AllowedBaseClass;
+		if (!InClass)
+		{
+			return false;
+		}
+		const bool bIsChildClass = InClass->IsChildOf(AllowedBaseClass);
+		if (!bIsChildClass)
+		{
+			return false;
+		}
+		return InClass != AllowedBaseClass;
 	}
 
 	virtual bool IsUnloadedClassAllowed(const FClassViewerInitializationOptions& InInitOptions,
@@ -67,6 +77,8 @@ void FSGDTAClassIdCustomization::CustomizeHeader(TSharedRef<IPropertyHandle> Pro
 	IPropertyTypeCustomizationUtils& CustomizationUtils)
 {
 	StructPropertyHandle = PropertyHandle;
+	StructPropertyHandle->SetOnPropertyValueChanged(
+		FSimpleDelegate::CreateSP(this, &FSGDTAClassIdCustomization::OnPropertyValueChanged));
 
 	// Read current value
 	ReadCurrentValue();
@@ -200,6 +212,8 @@ void FSGDTAClassIdCustomization::CustomizeHeader(TSharedRef<IPropertyHandle> Pro
 				]
 			]
 		];
+
+	RefreshButtonStates();
 }
 
 void FSGDTAClassIdCustomization::CustomizeChildren(TSharedRef<IPropertyHandle> PropertyHandle,
@@ -221,7 +235,10 @@ void FSGDTAClassIdCustomization::OnClassPicked(UClass* NewClass)
 
 			if (resolvedId.IsValid())
 			{
-				WriteValue(resolvedId);
+				if (!WriteValue(resolvedId))
+				{
+					OnPropertyValueChanged();
+				}
 			}
 			else
 			{
@@ -230,10 +247,18 @@ void FSGDTAClassIdCustomization::OnClassPicked(UClass* NewClass)
 					*NewClass->GetName());
 			}
 		}
+		else
+		{
+			UE_LOG(LogSGDynamicTextAssetsEditor, Warning,
+				TEXT("FSGDTAClassIdCustomization::OnClassPicked: DTA registry is unavailable"));
+		}
 	}
 	else
 	{
-		WriteValue(FSGDTAClassId::INVALID_CLASS_ID);
+		if (!WriteValue(FSGDTAClassId::INVALID_CLASS_ID))
+		{
+			OnPropertyValueChanged();
+		}
 	}
 
 	if (ClassPickerCombo.IsValid())
@@ -244,6 +269,11 @@ void FSGDTAClassIdCustomization::OnClassPicked(UClass* NewClass)
 
 FText FSGDTAClassIdCustomization::GetCurrentDisplayText() const
 {
+	if (bHasMultipleValues)
+	{
+		return INVTEXT("Multiple Values");
+	}
+
 	if (!CurrentClassId.IsValid())
 	{
 		return INVTEXT("None");
@@ -278,6 +308,11 @@ FText FSGDTAClassIdCustomization::GetCurrentDisplayText() const
 
 FText FSGDTAClassIdCustomization::GetCurrentTooltipText() const
 {
+	if (bHasMultipleValues)
+	{
+		return INVTEXT("The selected objects have different class IDs.");
+	}
+
 	if (!CurrentClassId.IsValid())
 	{
 		return INVTEXT("No class ID selected");
@@ -289,7 +324,11 @@ FText FSGDTAClassIdCustomization::GetCurrentTooltipText() const
 
 FReply FSGDTAClassIdCustomization::OnClearClicked()
 {
-	WriteValue(FSGDTAClassId::INVALID_CLASS_ID);
+	if (!WriteValue(FSGDTAClassId::INVALID_CLASS_ID))
+	{
+		OnPropertyValueChanged();
+		return FReply::Handled();
+	}
 
 	UE_LOG(LogSGDynamicTextAssetsEditor, Verbose, TEXT("Cleared DTA Class ID"));
 	return FReply::Handled();
@@ -297,6 +336,11 @@ FReply FSGDTAClassIdCustomization::OnClearClicked()
 
 FReply FSGDTAClassIdCustomization::OnCopyIdClicked()
 {
+	if (bHasMultipleValues)
+	{
+		return FReply::Handled();
+	}
+
 	if (CurrentClassId.IsValid())
 	{
 		FPlatformApplicationMisc::ClipboardCopy(*CurrentClassId.ToString());
@@ -322,7 +366,11 @@ FReply FSGDTAClassIdCustomization::OnPasteClicked()
 	FSGDTAClassId parsedClassId = FSGDTAClassId::FromString(clipboardText);
 	if (parsedClassId.IsValid())
 	{
-		WriteValue(parsedClassId);
+		if (!WriteValue(parsedClassId))
+		{
+			OnPropertyValueChanged();
+			return FReply::Handled();
+		}
 		UE_LOG(LogSGDynamicTextAssetsEditor, Log, TEXT("Pasted DTA Class ID: %s"), *parsedClassId.ToString());
 		return FReply::Handled();
 	}
@@ -342,59 +390,122 @@ FReply FSGDTAClassIdCustomization::OnPasteClicked()
 void FSGDTAClassIdCustomization::ReadCurrentValue()
 {
 	CurrentClassId = FSGDTAClassId::INVALID_CLASS_ID;
+	bHasMultipleValues = false;
 
 	if (!StructPropertyHandle.IsValid())
 	{
 		return;
 	}
-
-	// Read the FSGDTAClassId struct directly via raw data access
-	TArray<void*> rawData;
-	StructPropertyHandle->AccessRawData(rawData);
-
-	if (rawData.Num() > 0 && rawData[0] != nullptr)
+	if (!StructPropertyHandle->IsValidHandle())
 	{
-		CurrentClassId = *static_cast<FSGDTAClassId*>(rawData[0]);
+		return;
+	}
+
+	void* valueAddress = nullptr;
+	const FPropertyAccess::Result accessResult = StructPropertyHandle->GetValueData(valueAddress);
+	if (accessResult == FPropertyAccess::Success && valueAddress)
+	{
+		CurrentClassId = *static_cast<FSGDTAClassId*>(valueAddress);
+		RefreshButtonStates();
+		return;
+	}
+
+	TArray<const void*> rawData;
+	StructPropertyHandle->AccessRawData(rawData);
+	if (!rawData.IsEmpty())
+	{
+		if (rawData[0] == nullptr)
+		{
+			if (rawData.Num() > 1)
+			{
+				bHasMultipleValues = true;
+			}
+		}
+		else
+		{
+			CurrentClassId = *static_cast<const FSGDTAClassId*>(rawData[0]);
+			for (int32 index = 1; index < rawData.Num(); ++index)
+			{
+				if (rawData[index] == nullptr)
+				{
+					bHasMultipleValues = true;
+					continue;
+				}
+
+				if (*static_cast<const FSGDTAClassId*>(rawData[index]) != CurrentClassId)
+				{
+					bHasMultipleValues = true;
+				}
+			}
+		}
+	}
+	if (accessResult == FPropertyAccess::MultipleValues)
+	{
+		bHasMultipleValues = true;
 	}
 
 	RefreshButtonStates();
 }
 
-void FSGDTAClassIdCustomization::WriteValue(const FSGDTAClassId& NewClassId)
+void FSGDTAClassIdCustomization::OnPropertyValueChanged()
+{
+	ReadCurrentValue();
+}
+
+bool FSGDTAClassIdCustomization::WriteValue(const FSGDTAClassId& NewClassId)
 {
 	if (!StructPropertyHandle.IsValid())
 	{
-		return;
+		UE_LOG(LogSGDynamicTextAssetsEditor, Warning,
+			TEXT("FSGDTAClassIdCustomization::WriteValue: StructPropertyHandle is invalid"));
+		return false;
 	}
-
-	StructPropertyHandle->NotifyPreChange();
-
-	TArray<void*> rawData;
-	StructPropertyHandle->AccessRawData(rawData);
-
-	if (!rawData.IsEmpty() && rawData[0] != nullptr)
+	if (!StructPropertyHandle->IsValidHandle())
 	{
-		*static_cast<FSGDTAClassId*>(rawData[0]) = NewClassId;
+		UE_LOG(LogSGDynamicTextAssetsEditor, Warning,
+			TEXT("FSGDTAClassIdCustomization::WriteValue: StructPropertyHandle is not a valid handle"));
+		return false;
 	}
 
-	StructPropertyHandle->NotifyPostChange(EPropertyChangeType::ValueSet);
+	const FPropertyAccess::Result writeResult =
+		StructPropertyHandle->SetValueFromFormattedString(NewClassId.ToString());
+	if (writeResult != FPropertyAccess::Success)
+	{
+		UE_LOG(LogSGDynamicTextAssetsEditor, Warning,
+			TEXT("FSGDTAClassIdCustomization::WriteValue: SetValueFromFormattedString failed with result(%d)"),
+			static_cast<int32>(writeResult));
+		return false;
+	}
+
 	CurrentClassId = NewClassId;
+	bHasMultipleValues = false;
 
 	RefreshButtonStates();
+	return true;
 }
 
 void FSGDTAClassIdCustomization::RefreshButtonStates()
 {
 	const bool bHasValidId = CurrentClassId.IsValid();
+	bool bCanClear = bHasValidId;
+	if (bHasMultipleValues)
+	{
+		bCanClear = true;
+	}
 
 	if (CopyIdButton.IsValid())
 	{
-		CopyIdButton->SetEnabled(bHasValidId);
+		bool bCanCopy = bHasValidId;
+		if (bHasMultipleValues)
+		{
+			bCanCopy = false;
+		}
+		CopyIdButton->SetEnabled(bCanCopy);
 	}
 
 	if (ClearButton.IsValid())
 	{
-		ClearButton->SetEnabled(bHasValidId);
+		ClearButton->SetEnabled(bCanClear);
 	}
 }
 

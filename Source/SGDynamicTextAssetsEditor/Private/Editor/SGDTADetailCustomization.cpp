@@ -7,52 +7,92 @@
 #include "DetailLayoutBuilder.h"
 #include "DetailWidgetRow.h"
 #include "Editor/SSGDTAIdentityBlock.h"
-#include "Widgets/Images/SImage.h"
-#include "Widgets/Input/SButton.h"
+#include "Editor/SGDTAOpenInstanceRegistry.h"
+#include "PropertyEditorDelegates.h"
+#include "PropertyHandle.h"
+#include "Styling/AppStyle.h"
 #include "Widgets/Text/STextBlock.h"
 #include "SGDTAEditorLogs.h"
 #include "Statics/SGDynamicTextAssetStatics.h"
 #include "UObject/UnrealType.h"
+
+namespace
+{
+	void AddIdentityValueRow(IDetailCategoryBuilder& Category, const FText& Label, const FText& Tooltip)
+	{
+		Category.AddCustomRow(Label)
+			.NameContent()
+			[
+				SNew(STextBlock)
+				.Text(Label)
+				.Font(FAppStyle::GetFontStyle(TEXT("PropertyWindow.NormalFont")))
+			]
+			.ValueContent()
+			[
+				SNew(STextBlock)
+				.Text(INVTEXT("Multiple values"))
+				.ToolTipText(Tooltip)
+				.Font(FAppStyle::GetFontStyle(TEXT("PropertyWindow.NormalFont")))
+			];
+	}
+}
 
 TSharedRef<IDetailCustomization> FSGDTADetailCustomization::MakeInstance()
 {
 	return MakeShareable(new FSGDTADetailCustomization());
 }
 
+FSGDTADetailCustomization::~FSGDTADetailCustomization()
+{
+	ReleaseProviderDelegates();
+}
+
 void FSGDTADetailCustomization::CustomizeDetails(IDetailLayoutBuilder& DetailBuilder)
 {
-	// Get the objects being edited
+	ReleaseProviderDelegates();
+	IdentityBlock.Reset();
+
 	TArray<TWeakObjectPtr<UObject>> objects;
 	DetailBuilder.GetObjectsBeingCustomized(objects);
 
-	if (!objects.IsValidIndex(0))
+	if (objects.IsEmpty())
 	{
 		return;
 	}
+
 	TWeakObjectPtr<UObject> weakObject = objects[0];
 	if (!weakObject.IsValid())
 	{
-		return;
+		weakObject.Reset();
 	}
 
-	TScriptInterface<ISGDynamicTextAssetProvider> provider(weakObject.Get());
-	if (!provider.GetObject())
+	TScriptInterface<ISGDynamicTextAssetProvider> provider;
+	if (objects.Num() == 1)
 	{
-		UE_LOG(LogSGDynamicTextAssetsEditor, Error, TEXT("Failed to retrieve dynamic text asset from weakObject(%s)"), *GetNameSafe(weakObject.Get()));
-		return;
+		provider.SetObject(weakObject.Get());
+		provider.SetInterface(Cast<ISGDynamicTextAssetProvider>(weakObject.Get()));
+		if (!provider.GetObject())
+		{
+			UE_LOG(LogSGDynamicTextAssetsEditor, Error, TEXT("FSGDTADetailCustomization::CustomizeDetails: Failed to retrieve dynamic text asset from Object(%s)"),
+				*GetNameSafe(weakObject.Get()));
+			return;
+		}
+
+		FProviderDelegateBindings& bindings = ProviderDelegateBindings.AddDefaulted_GetRef();
+		bindings.Object = weakObject;
+		bindings.IdChangedHandle = provider->GetOnDynamicTextAssetIdChanged().AddSP(
+			this, &FSGDTADetailCustomization::RefreshId);
+		bindings.UserFacingIdChangedHandle = provider->GetOnUserFacingIdChanged().AddSP(
+			this, &FSGDTADetailCustomization::RefreshUserFacingId);
+		bindings.VersionChangedHandle = provider->GetOnVersionChanged().AddSP(
+			this, &FSGDTADetailCustomization::RefreshVersion);
 	}
 
-	provider->GetOnDynamicTextAssetIdChanged().AddSP(this, &FSGDTADetailCustomization::RefreshId);
-	provider->GetOnUserFacingIdChanged().AddSP(this, &FSGDTADetailCustomization::RefreshUserFacingId);
-	provider->GetOnVersionChanged().AddSP(this, &FSGDTADetailCustomization::RefreshVersion);
-
-	// Get the Identity category and move it to the top (sort order 0)
 	IDetailCategoryBuilder& identityCategory = DetailBuilder.EditCategory(
 		TEXT("Identity"),
 		FText::GetEmpty(),
 		ECategoryPriority::Important);
 
-	// Hide standard properties and spawn shared identity block
 	TSharedPtr<IPropertyHandle> idHandle = DetailBuilder.GetProperty(GET_MEMBER_NAME_CHECKED(USGDynamicTextAsset, DynamicTextAssetId));
 	TSharedPtr<IPropertyHandle> userFacingIdHandle = DetailBuilder.GetProperty(GET_MEMBER_NAME_CHECKED(USGDynamicTextAsset, UserFacingId));
 	TSharedPtr<IPropertyHandle> versionHandle = DetailBuilder.GetProperty(GET_MEMBER_NAME_CHECKED(USGDynamicTextAsset, Version));
@@ -69,64 +109,142 @@ void FSGDTADetailCustomization::CustomizeDetails(IDetailLayoutBuilder& DetailBui
 	{
 		DetailBuilder.HideProperty(versionHandle);
 	}
-	FText fileFormatVersion = FText::GetEmpty();
-	if (TSharedPtr<ISGDynamicTextAssetSerializer> serializer = USGDynamicTextAssetStatics::FindSerializerForDynamicTextAssetId(provider->GetDynamicTextAssetId()))
+
+	if (objects.Num() > 1)
 	{
-		fileFormatVersion = serializer->GetFileFormatVersion().ToText();
+		AddIdentityValueRow(identityCategory, INVTEXT("User Facing ID"), INVTEXT("Shown as multiple values for a multi-object selection."));
+		AddIdentityValueRow(identityCategory, INVTEXT("Dynamic Text Asset ID"), INVTEXT("Shown as multiple values for a multi-object selection."));
+		AddIdentityValueRow(identityCategory, INVTEXT("Version"), INVTEXT("Shown as multiple values for a multi-object selection."));
+
+		FString classTooltip;
+		FString pathTooltip;
+		for (const TWeakObjectPtr<UObject>& object : objects)
+		{
+			UObject* selectedObject = object.Get();
+			if (!IsValid(selectedObject))
+			{
+				continue;
+			}
+
+			if (!classTooltip.IsEmpty())
+			{
+				classTooltip.AppendChar(TEXT('\n'));
+			}
+			classTooltip += selectedObject->GetClass()->GetName();
+
+			if (FSGDTAOpenInstanceRegistry::IsAvailable())
+			{
+				const TSharedPtr<FSGDTAOpenInstance> instance =
+					FSGDTAOpenInstanceRegistry::Get().FindInstanceForObject(selectedObject);
+				if (instance.IsValid())
+				{
+					if (!pathTooltip.IsEmpty())
+					{
+						pathTooltip.AppendChar(TEXT('\n'));
+					}
+					pathTooltip += instance->GetPathKey();
+				}
+			}
+		}
+
+		AddIdentityValueRow(identityCategory, INVTEXT("Class"), FText::AsCultureInvariant(classTooltip));
+		AddIdentityValueRow(identityCategory, INVTEXT("File Path"),
+			pathTooltip.IsEmpty() ? INVTEXT("No open-instance path is available for this selection.")
+				: FText::AsCultureInvariant(pathTooltip));
+	}
+	else
+	{
+		FText fileFormatVersion = FText::GetEmpty();
+		if (TSharedPtr<ISGDynamicTextAssetSerializer> serializer =
+			USGDynamicTextAssetStatics::FindSerializerForDynamicTextAssetId(provider->GetDynamicTextAssetId()))
+		{
+			fileFormatVersion = serializer->GetFileFormatVersion().ToText();
+		}
+
+		identityCategory.AddCustomRow(INVTEXT("Identity Properties"))
+			.WholeRowContent()
+			.HAlign(HAlign_Fill)
+			[
+				SAssignNew(IdentityBlock, SSGDynamicTextAssetIdentityBlock)
+				.DynamicTextAssetId(GetIdText(provider))
+				.UserFacingId(GetUserFacingIdText(provider))
+				.Version(GetVersionText(provider))
+				.FileFormatVersion(fileFormatVersion)
+			];
 	}
 
-	identityCategory.AddCustomRow(INVTEXT("Identity Properties"))
-		.WholeRowContent()
-		.HAlign(HAlign_Fill)
-		[
-			SAssignNew(IdentityBlock, SSGDynamicTextAssetIdentityBlock)
-			.DynamicTextAssetId(GetIdText(provider))
-			.UserFacingId(GetUserFacingIdText(provider))
-			.Version(GetVersionText(provider))
-			.FileFormatVersion(fileFormatVersion)
-		];
-
-	// Create a top-level "File Information" category directly after Identity
 	IDetailCategoryBuilder& fileInfoCategory = DetailBuilder.EditCategory(
 		TEXT("File Information"),
 		FText::GetEmpty(),
 		ECategoryPriority::Important);
 
-	// Add AssetBundleExtenderOverride first for guaranteed top position
 	TSharedPtr<IPropertyHandle> extenderHandle =
 		DetailBuilder.GetProperty(GET_MEMBER_NAME_CHECKED(USGDynamicTextAsset, AssetBundleExtenderOverride));
-	DetailBuilder.HideProperty(extenderHandle);
-	fileInfoCategory.AddProperty(extenderHandle);
-
-	// Collect DTA|File Information properties from subclasses, then hide the entire
-	// DTA category. AddExternalObjectProperty creates independent rows in File Information
-	// that are not affected by HideCategory("DTA").
-	const FName extenderOverrideName = GET_MEMBER_NAME_CHECKED(USGDynamicTextAsset, AssetBundleExtenderOverride);
-	UClass* editedClass = weakObject.IsValid() ? weakObject->GetClass() : DetailBuilder.GetBaseClass();
-	TArray<UObject*> editedObjects;
-	if (weakObject.IsValid())
+	if (extenderHandle.IsValid())
 	{
-		editedObjects.Add(weakObject.Get());
+		DetailBuilder.HideProperty(extenderHandle);
+		fileInfoCategory.AddProperty(extenderHandle);
 	}
 
-	for (TFieldIterator<FProperty> propIt(editedClass); propIt; ++propIt)
+	const FName extenderOverrideName = GET_MEMBER_NAME_CHECKED(USGDynamicTextAsset, AssetBundleExtenderOverride);
+	UClass* editedClass = objects.Num() == 1 && weakObject.IsValid()
+		? weakObject->GetClass()
+		: DetailBuilder.GetBaseClass();
+	TArray<UObject*> editedObjects;
+	for (const TWeakObjectPtr<UObject>& object : objects)
 	{
-		if (propIt->GetFName() == extenderOverrideName)
+		if (object.IsValid())
+		{
+			editedObjects.Add(object.Get());
+		}
+	}
+
+	if (editedClass)
+	{
+		for (TFieldIterator<FProperty> propIt(editedClass); propIt; ++propIt)
+		{
+			if (propIt->GetFName() == extenderOverrideName)
+			{
+				continue;
+			}
+
+			const FString category = propIt->GetMetaData(TEXT("Category"));
+			if (category.StartsWith(TEXT("SGDTA|File Information")) && !editedObjects.IsEmpty())
+			{
+				fileInfoCategory.AddExternalObjectProperty(editedObjects, propIt->GetFName());
+			}
+		}
+	}
+
+	DetailBuilder.HideCategory(TEXT("SGDTA"));
+}
+
+void FSGDTADetailCustomization::ReleaseProviderDelegates()
+{
+	for (FProviderDelegateBindings& bindings : ProviderDelegateBindings)
+	{
+		UObject* object = bindings.Object.Get();
+		ISGDynamicTextAssetProvider* provider = Cast<ISGDynamicTextAssetProvider>(object);
+		if (!provider)
 		{
 			continue;
 		}
 
-		const FString category = propIt->GetMetaData(TEXT("Category"));
-		if (category.StartsWith(TEXT("SGDTA|File Information")) && editedObjects.Num() > 0)
+		if (bindings.IdChangedHandle.IsValid())
 		{
-			fileInfoCategory.AddExternalObjectProperty(editedObjects, propIt->GetFName());
+			provider->GetOnDynamicTextAssetIdChanged().Remove(bindings.IdChangedHandle);
+		}
+		if (bindings.UserFacingIdChangedHandle.IsValid())
+		{
+			provider->GetOnUserFacingIdChanged().Remove(bindings.UserFacingIdChangedHandle);
+		}
+		if (bindings.VersionChangedHandle.IsValid())
+		{
+			provider->GetOnVersionChanged().Remove(bindings.VersionChangedHandle);
 		}
 	}
 
-	// Hide the entire DTA category. The AssetBundleExtenderOverride was already moved
-	// via AddProperty (handle-based, unaffected by category hide). Subclass properties
-	// were moved via AddExternalObjectProperty (independent rows, unaffected by category hide).
-	DetailBuilder.HideCategory(TEXT("SGDTA"));
+	ProviderDelegateBindings.Reset();
 }
 
 TSharedRef<SWidget> FSGDTADetailCustomization::CreateCopyButton(FOnClicked OnCopyClicked, const FText& Tooltip)

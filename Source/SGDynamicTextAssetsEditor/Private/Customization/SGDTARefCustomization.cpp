@@ -13,6 +13,7 @@
 #include "Management/SGDTAFileManager.h"
 #include "Management/SGDynamicTextAssetFileInfo.h"
 #include "Management/SGDynamicTextAssetRegistry.h"
+#include "PropertyHandle.h"
 #include "SGDTAEditorLogs.h"
 #include "Widgets/Images/SImage.h"
 #include "Widgets/Input/SButton.h"
@@ -38,6 +39,11 @@ void FSGDynamicTextAssetRefCustomization::CustomizeHeader(TSharedRef<IPropertyHa
 
 	// Get child handle for the ID field
 	IdHandle = StructPropertyHandle->GetChildHandle(GET_MEMBER_NAME_CHECKED(FSGDynamicTextAssetRef, Id));
+	if (IdHandle.IsValid())
+	{
+		IdHandle->SetOnPropertyValueChanged(
+			FSimpleDelegate::CreateSP(this, &FSGDynamicTextAssetRefCustomization::OnPropertyValueChanged));
+	}
 
 	// Build picker entries first so AllEntries is populated when ReadCurrentValues resolves display name
 	RebuildPickerEntries();
@@ -142,6 +148,8 @@ void FSGDynamicTextAssetRefCustomization::CustomizeHeader(TSharedRef<IPropertyHa
 				]
 			]
 		];
+
+	RefreshDisplayState();
 }
 
 void FSGDynamicTextAssetRefCustomization::CustomizeChildren(TSharedRef<IPropertyHandle> PropertyHandle,
@@ -203,7 +211,7 @@ TSharedRef<SWidget> FSGDynamicTextAssetRefCustomization::GeneratePickerMenu()
 						SNew(STextBlock)
 						.Text_Lambda([this]()
 						{
-							return EditorFilterClassName.IsEmpty() 
+							return EditorFilterClassName.IsEmpty()
 								? INVTEXT("All Types")
 								: FText::FromString(EditorFilterClassName);
 						})
@@ -299,7 +307,7 @@ void FSGDynamicTextAssetRefCustomization::RebuildPickerEntries()
 	// Apply current filter
 	ApplyFilter();
 
-	UE_LOG(LogSGDynamicTextAssetsEditor, Verbose, TEXT("Rebuilt ref picker with %d entries (%d filtered)"), 
+	UE_LOG(LogSGDynamicTextAssetsEditor, Verbose, TEXT("Rebuilt ref picker with %d entries (%d filtered)"),
 		AllEntries.Num(), FilteredEntries.Num());
 }
 
@@ -321,9 +329,15 @@ void FSGDynamicTextAssetRefCustomization::ApplyFilter()
 		// Apply search text filter
 		if (!SearchText.IsEmpty())
 		{
-			bool bMatchesSearch = entry->UserFacingId.Contains(SearchText, ESearchCase::IgnoreCase) ||
-				entry->ClassName.Contains(SearchText, ESearchCase::IgnoreCase) ||
-				entry->Id.ToString().Contains(SearchText, ESearchCase::IgnoreCase);
+			bool bMatchesSearch = entry->UserFacingId.Contains(SearchText, ESearchCase::IgnoreCase);
+			if (!bMatchesSearch)
+			{
+				bMatchesSearch = entry->ClassName.Contains(SearchText, ESearchCase::IgnoreCase);
+			}
+			if (!bMatchesSearch)
+			{
+				bMatchesSearch = entry->Id.ToString().Contains(SearchText, ESearchCase::IgnoreCase);
+			}
 
 			if (!bMatchesSearch)
 			{
@@ -343,6 +357,11 @@ void FSGDynamicTextAssetRefCustomization::ApplyFilter()
 
 FText FSGDynamicTextAssetRefCustomization::GetCurrentDisplayText() const
 {
+	if (bHasMultipleValues)
+	{
+		return INVTEXT("Multiple Values");
+	}
+
 	if (!CurrentId.IsValid())
 	{
 		return INVTEXT("[No Dynamic Text Asset Selected]");
@@ -358,6 +377,11 @@ FText FSGDynamicTextAssetRefCustomization::GetCurrentDisplayText() const
 
 FText FSGDynamicTextAssetRefCustomization::GetCurrentTooltipText() const
 {
+	if (bHasMultipleValues)
+	{
+		return INVTEXT("The selected objects have different dynamic text asset references.");
+	}
+
 	if (!CurrentId.IsValid())
 	{
 		return INVTEXT("No Dynamic Text Asset selected");
@@ -374,7 +398,10 @@ void FSGDynamicTextAssetRefCustomization::OnEntrySelected(TSharedPtr<FSGDTAPicke
 		return;
 	}
 
-	WriteValues(NewEntry->Id, NewEntry->UserFacingId);
+	if (!WriteValues(NewEntry->Id, NewEntry->UserFacingId))
+	{
+		return;
+	}
 
 	// Close the combo button menu
 	if (ComboButton.IsValid())
@@ -394,7 +421,7 @@ void FSGDynamicTextAssetRefCustomization::OnListSelectionChanged(TSharedPtr<FSGD
 	}
 }
 
-TSharedRef<ITableRow> FSGDynamicTextAssetRefCustomization::GenerateListRow(TSharedPtr<FSGDTAPickerEntry> Entry, 
+TSharedRef<ITableRow> FSGDynamicTextAssetRefCustomization::GenerateListRow(TSharedPtr<FSGDTAPickerEntry> Entry,
 	const TSharedRef<STableViewBase>& OwnerTable)
 {
 	return SNew(STableRow<TSharedPtr<FSGDTAPickerEntry>>, OwnerTable)
@@ -481,7 +508,10 @@ FReply FSGDynamicTextAssetRefCustomization::OnClearClicked()
 {
 	FSGDynamicTextAssetId invalidId;
 	invalidId.Invalidate();
-	WriteValues(invalidId, FString());
+	if (!WriteValues(invalidId, FString()))
+	{
+		return FReply::Handled();
+	}
 
 	UE_LOG(LogSGDynamicTextAssetsEditor, Log, TEXT("Cleared dynamic text asset ref"));
 	return FReply::Handled();
@@ -489,6 +519,11 @@ FReply FSGDynamicTextAssetRefCustomization::OnClearClicked()
 
 FReply FSGDynamicTextAssetRefCustomization::OnCopyIdClicked()
 {
+	if (bHasMultipleValues)
+	{
+		return FReply::Handled();
+	}
+
 	if (CurrentId.IsValid())
 	{
 		FPlatformApplicationMisc::ClipboardCopy(*CurrentId.ToString());
@@ -525,7 +560,10 @@ FReply FSGDynamicTextAssetRefCustomization::OnPasteClicked()
 			}
 		}
 
-		WriteValues(parsedId, resolvedUserFacingId);
+		if (!WriteValues(parsedId, resolvedUserFacingId))
+		{
+			return FReply::Handled();
+		}
 		UE_LOG(LogSGDynamicTextAssetsEditor, Log, TEXT("Pasted GUID ref(%s), UserFacingId(%s)"),
 			*parsedId.ToString(), *resolvedUserFacingId);
 		return FReply::Handled();
@@ -536,7 +574,10 @@ FReply FSGDynamicTextAssetRefCustomization::OnPasteClicked()
 	{
 		if (entry->UserFacingId == clipboardText)
 		{
-			WriteValues(entry->Id, entry->UserFacingId);
+			if (!WriteValues(entry->Id, entry->UserFacingId))
+			{
+				return FReply::Handled();
+			}
 			UE_LOG(LogSGDynamicTextAssetsEditor, Log, TEXT("Pasted UserFacingId ref: %s (%s)"),
 				*entry->UserFacingId, *entry->Id.ToString());
 			return FReply::Handled();
@@ -552,6 +593,11 @@ FReply FSGDynamicTextAssetRefCustomization::OnPasteClicked()
 
 FReply FSGDynamicTextAssetRefCustomization::OnOpenEditorClicked()
 {
+	if (bHasMultipleValues)
+	{
+		return FReply::Handled();
+	}
+
 	if (!CurrentId.IsValid())
 	{
 		return FReply::Handled();
@@ -596,20 +642,65 @@ void FSGDynamicTextAssetRefCustomization::ReadCurrentValues()
 {
 	CurrentId.Invalidate();
 	CurrentUserFacingId.Empty();
+	bHasMultipleValues = false;
 
 	if (!IdHandle.IsValid())
 	{
 		return;
 	}
+	if (!IdHandle->IsValidHandle())
+	{
+		return;
+	}
 
-	// Read ID since it's an FSGDynamicTextAssetId struct, so we read its child properties
 	void* idValuePtr = nullptr;
-	if (IdHandle->GetValueData(idValuePtr) == FPropertyAccess::Success && idValuePtr)
+	const FPropertyAccess::Result accessResult = IdHandle->GetValueData(idValuePtr);
+	if (accessResult == FPropertyAccess::Success && idValuePtr)
 	{
 		CurrentId = *static_cast<FSGDynamicTextAssetId*>(idValuePtr);
 	}
+	else
+	{
+		TArray<const void*> rawData;
+		IdHandle->AccessRawData(rawData);
+		if (!rawData.IsEmpty())
+		{
+			if (rawData[0] == nullptr)
+			{
+				if (rawData.Num() > 1)
+				{
+					bHasMultipleValues = true;
+				}
+			}
+			else
+			{
+				CurrentId = *static_cast<const FSGDynamicTextAssetId*>(rawData[0]);
+				for (int32 index = 1; index < rawData.Num(); ++index)
+				{
+					if (rawData[index] == nullptr)
+					{
+						bHasMultipleValues = true;
+						continue;
+					}
 
-	// Resolve display name from the pre-scanned file info (no world context needed)
+					if (*static_cast<const FSGDynamicTextAssetId*>(rawData[index]) != CurrentId)
+					{
+						bHasMultipleValues = true;
+					}
+				}
+			}
+		}
+	}
+	if (accessResult == FPropertyAccess::MultipleValues)
+	{
+		bHasMultipleValues = true;
+	}
+
+	if (bHasMultipleValues)
+	{
+		return;
+	}
+
 	for (const TSharedPtr<FSGDTAPickerEntry>& entry : AllEntries)
 	{
 		if (entry->Id == CurrentId)
@@ -618,6 +709,12 @@ void FSGDynamicTextAssetRefCustomization::ReadCurrentValues()
 			break;
 		}
 	}
+}
+
+void FSGDynamicTextAssetRefCustomization::OnPropertyValueChanged()
+{
+	ReadCurrentValues();
+	RefreshDisplayState();
 }
 
 void FSGDynamicTextAssetRefCustomization::RefreshDisplayState()
@@ -631,45 +728,72 @@ void FSGDynamicTextAssetRefCustomization::RefreshDisplayState()
 
 	// Update action button enabled states (event-based, not polled)
 	const bool bHasValidId = CurrentId.IsValid();
+	bool bCanOpen = bHasValidId;
+	bool bCanCopy = bHasValidId;
+	bool bCanClear = bHasValidId;
+	if (bHasMultipleValues)
+	{
+		bCanOpen = false;
+		bCanCopy = false;
+		bCanClear = true;
+	}
 	if (OpenEditorButton.IsValid())
 	{
-		OpenEditorButton->SetEnabled(bHasValidId);
+		OpenEditorButton->SetEnabled(bCanOpen);
 	}
 	if (CopyIdButton.IsValid())
 	{
-		CopyIdButton->SetEnabled(bHasValidId);
+		CopyIdButton->SetEnabled(bCanCopy);
 	}
 	if (ClearButton.IsValid())
 	{
-		ClearButton->SetEnabled(bHasValidId);
+		ClearButton->SetEnabled(bCanClear);
 	}
 }
 
-void FSGDynamicTextAssetRefCustomization::WriteValues(const FSGDynamicTextAssetId& NewId, const FString& NewUserFacingId)
+bool FSGDynamicTextAssetRefCustomization::WriteValues(
+	const FSGDynamicTextAssetId& NewId, const FString& NewUserFacingId)
 {
-	if (!StructPropertyHandle.IsValid() || !IdHandle.IsValid())
+	if (!StructPropertyHandle.IsValid())
 	{
-		return;
+		UE_LOG(LogSGDynamicTextAssetsEditor, Warning,
+			TEXT("FSGDynamicTextAssetRefCustomization::WriteValues: StructPropertyHandle is invalid"));
+		return false;
+	}
+	if (!StructPropertyHandle->IsValidHandle())
+	{
+		UE_LOG(LogSGDynamicTextAssetsEditor, Warning,
+			TEXT("FSGDynamicTextAssetRefCustomization::WriteValues: StructPropertyHandle is not a valid handle"));
+		return false;
+	}
+	if (!IdHandle.IsValid())
+	{
+		UE_LOG(LogSGDynamicTextAssetsEditor, Warning,
+			TEXT("FSGDynamicTextAssetRefCustomization::WriteValues: IdHandle is invalid"));
+		return false;
+	}
+	if (!IdHandle->IsValidHandle())
+	{
+		UE_LOG(LogSGDynamicTextAssetsEditor, Warning,
+			TEXT("FSGDynamicTextAssetRefCustomization::WriteValues: IdHandle is not a valid handle"));
+		return false;
 	}
 
-	// Single pre-change notification on the struct handle
-	StructPropertyHandle->NotifyPreChange();
-
-	// Write the ID (the only field persisted on the struct)
-	void* idValuePtr = nullptr;
-	if (IdHandle->GetValueData(idValuePtr) == FPropertyAccess::Success && idValuePtr)
+	const FPropertyAccess::Result writeResult = IdHandle->SetValueFromFormattedString(NewId.ToString());
+	if (writeResult != FPropertyAccess::Success)
 	{
-		*static_cast<FSGDynamicTextAssetId*>(idValuePtr) = NewId;
+		UE_LOG(LogSGDynamicTextAssetsEditor, Warning,
+			TEXT("FSGDynamicTextAssetRefCustomization::WriteValues: SetValueFromFormattedString failed with result(%d)"),
+			static_cast<int32>(writeResult));
+		return false;
 	}
 
-	// Single post change notification
-	StructPropertyHandle->NotifyPostChange(EPropertyChangeType::ValueSet);
-
-	// Update local display cache (may not execute if panel was reconstructed above)
 	CurrentId = NewId;
 	CurrentUserFacingId = NewUserFacingId;
+	bHasMultipleValues = false;
 
 	RefreshDisplayState();
+	return true;
 }
 
 UClass* FSGDynamicTextAssetRefCustomization::GetTypeFilterClass() const
