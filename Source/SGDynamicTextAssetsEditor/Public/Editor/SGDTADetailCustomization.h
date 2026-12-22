@@ -12,6 +12,7 @@ class ISGDynamicTextAssetProvider;
 class SWidget;
 class FReply;
 class SSGDynamicTextAssetIdentityBlock;
+class UObject;
 
 /**
  * Detail customization for USGDynamicTextAsset.
@@ -25,6 +26,7 @@ class FSGDTADetailCustomization : public IDetailCustomization
 public:
 
 	static TSharedRef<IDetailCustomization> MakeInstance();
+	~FSGDTADetailCustomization();
 
 	// IDetailCustomization overrides
 	virtual void CustomizeDetails(IDetailLayoutBuilder& DetailBuilder) override;
@@ -41,6 +43,16 @@ public:
 
 private:
 
+	struct FProviderDelegateBindings
+	{
+		TWeakObjectPtr<UObject> Object = nullptr;
+		FDelegateHandle IdChangedHandle = {};
+		FDelegateHandle UserFacingIdChangedHandle = {};
+		FDelegateHandle VersionChangedHandle = {};
+	};
+
+	void ReleaseProviderDelegates();
+
 	void RefreshId(TScriptInterface<ISGDynamicTextAssetProvider> InDynamicTextAsset=nullptr);
 	void RefreshUserFacingId(TScriptInterface<ISGDynamicTextAssetProvider> InDynamicTextAsset=nullptr);
 	void RefreshVersion(TScriptInterface<ISGDynamicTextAssetProvider> InDynamicTextAsset=nullptr);
@@ -50,4 +62,5 @@ private:
 	FText GetVersionText(const TScriptInterface<ISGDynamicTextAssetProvider>& InDynamicTextAsset) const;
 
 	TSharedPtr<SSGDynamicTextAssetIdentityBlock> IdentityBlock = nullptr;
+	TArray<FProviderDelegateBindings> ProviderDelegateBindings = {};
 };

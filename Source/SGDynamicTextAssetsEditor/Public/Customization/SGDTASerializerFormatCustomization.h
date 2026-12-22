@@ -72,7 +72,7 @@ private:
 	void ReadCurrentValue();
 
 	/** Writes an updated FSGDTASerializerFormat back to the property handle. */
-	void WriteValue(const FSGDTASerializerFormat& NewFormat);
+	bool WriteValue(const FSGDTASerializerFormat& NewFormat);
 
 	/** Returns the display text for the currently selected format. */
 	FText GetCurrentDisplayText() const;
@@ -139,6 +139,8 @@ private:
 
 	/** Currently selected format (dropdown mode). */
 	FSGDTASerializerFormat CurrentFormat;
+
+	uint8 bHasMultipleValues : 1 = false;
 
 	/** True when SGDTABitmask meta is present (bitmask mode). */
 	uint8 bIsBitmaskMode : 1 = 0;

@@ -15,6 +15,8 @@ It provides a Details panel for property editing, a Raw View for inspecting the 
 
 The editor deduplicates windows: if an editor is already open for a file, it will be focused instead of opening a duplicate.
 
+The single editor has no Property Matrix toolbar button. To open a matrix, use **Edit in Property Matrix** from the DTA browser context menu, the browser toolbar, or the `SGDTA.PropertyMatrix <path>` developer console command. The browser toolbar currently opens one or more selected DTAs, although its intended policy is to require multiple selections. The engine's Property Matrix button is hidden in this editor's Details panel.
+
 ## Layout
 
 ### Info Bar
@@ -138,11 +140,13 @@ The toolkit implements `FEditorUndoClient`. The `PostUndo()` and `PostRedo()` ca
 
 ## Window Deduplication
 
-A static `OPEN_EDITORS` map (`TMap<FString, TWeakPtr<FSGDynamicTextAssetEditorToolkit>>`) prevents duplicate editor windows for the same file. When `OpenEditor()` is called for a file that already has an open editor, the existing window is focused instead of creating a new one.
+The editor module's open-instance registry owns the shared DTA object and dirty state, keyed by the normalized absolute editor path. The matrix and single editor acquire the same object for a file. A static `OPEN_EDITORS` compatibility facade tracks live windows by normalized path; it is not the owner of the DTA object.
 
-- `NotifyFileRenamed()` updates the map key and tab title when a file is renamed
-- `NotifyFileDeleted()` removes the entry and closes the editor window
-- Closed tabs with unsaved edits are tracked separately in `DIRTY_OBJECT_CACHE`, not as open windows
+- Opening a file already shown in a single editor focuses that window.
+- Reopening a matrix for the same set of normalized file paths focuses that matrix.
+- `NotifyFileRenamed()` updates registry path identity and the live editor presentation.
+- `NotifyFileDeleted()` removes the registry entry and closes or detaches affected editor views after a successful delete.
+- Dirty edits remain in the registry after a window closes. The `DIRTY_OBJECT_CACHE` compatibility facade exposes this state to older callers; it is not a separate dirty-object cache.
 
 ## Editor Proxy Pattern
 
@@ -153,6 +157,16 @@ The proxy carries:
 - `DynamicTextAssetClass`: Weak reference to the UClass
 - `AssetTypeId`: The `FSGDynamicTextAssetTypeId` for the asset type
 
-Created via `USGDynamicTextAssetEditorProxy::Create()`, the proxy lives in the transient package and is destroyed when the editor closes.
+Created via `USGDynamicTextAssetEditorProxy::Create()`, the proxy lives in the transient package and is destroyed when the editor closes. The editable DTA object is acquired from the open-instance registry and can also be held by the Property Matrix.
+
+## Property Matrix
+
+The Property Matrix is a separate editor window for comparing and editing several DTAs. Its grid, **Pinned Columns** tree and **Details** view share the same registry instances used by this editor. Editing or saving a DTA from either window updates the other window's values and dirty state.
+
+The matrix offers **Save All**, **Save Selected**, **Revert Selected** and **Revert All**. Revert confirms the number of dirty files before reloading them from disk. Save All prepares all dirty rows first, reports validation errors and warnings together, then performs one source-control preflight and batch checkout. Files that cannot save remain dirty while other eligible files may save. The result notification reports **Saved X of Y** and provides **View details** for per-file outcomes and reasons. Files read-only on disk are handled in one Make Writable, Skip or Cancel dialog. Cancel does not undo checkouts already completed during the earlier source-control preflight. Read-only content-root detection is not implemented yet; the write-permission check currently handles the on-disk read-only attribute only. Each file saves through its own serializer, so mixed JSON, XML and YAML selections retain their formats.
+
+The matrix's grid uses the engine's mixed-class rules. Every DTA gets a row, and a cell is empty when a row's class does not define that column's property. The selected rows are edited together in Details and Pinned Columns; with no selection, both views target all rows. Identity fields remain read-only, and a multi-object identity display uses **Multiple values** when selected values differ.
+
+For browser entry points, default columns, large-selection behavior and skipped-file reasons, see [Dynamic Text Asset Browser](DynamicTextAssetBrowser.md#property-matrix). The matrix has one shared Unreal undo and redo stack with this editor, not a separate history per window.
 
 [Back to Table of Contents](../TableOfContents.md)

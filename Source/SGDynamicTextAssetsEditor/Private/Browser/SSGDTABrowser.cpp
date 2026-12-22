@@ -9,6 +9,7 @@
 #include "Browser/SSGDTATypeTree.h"
 #include "Core/SGDynamicTextAssetId.h"
 #include "Editor/SGDTAEditorToolkit.h"
+#include "Editor/SGDTAPropertyMatrixToolkit.h"
 #include "Utilities/SGDTAEditorStatics.h"
 #include "Management/SGDTAFileManager.h"
 #include "Statics/SGDTAConstants.h"
@@ -29,6 +30,8 @@
 #include "SourceControlOperations.h"
 #include "Misc/ConfigCacheIni.h"
 #include "Misc/MessageDialog.h"
+#include "Misc/Paths.h"
+#include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "SPositiveActionButton.h"
 #include "Widgets/Input/SButton.h"
 #include "Widgets/Input/SCheckBox.h"
@@ -251,6 +254,27 @@ TSharedRef<SWidget> SSGDynamicTextAssetBrowser::CreateToolbar()
                     SNew(SImage)
                         .Image(FAppStyle::GetBrush("Icons.Search"))
                         .ColorAndOpacity(FSlateColor::UseForeground())
+                ]
+            ]
+
+            // Keep the tooltip on an enabled parent when the selection is empty.
+            + SHorizontalBox::Slot()
+            .AutoWidth()
+            [
+                SNew(SBox)
+                .Visibility(EVisibility::Visible)
+                .ToolTipText(INVTEXT("Edit in Property Matrix\nSelect at least one dynamic text asset with a file path to edit the selection in one grid."))
+                [
+                    SAssignNew(PropertyMatrixButton, SButton)
+                    .ContentPadding(FMargin(10.0f, 10.0f))
+                    .ButtonStyle(FAppStyle::Get(), "SimpleButton")
+                    .IsEnabled(false)
+                    .OnClicked(this, &SSGDynamicTextAssetBrowser::OnPropertyMatrixButtonClicked)
+                    [
+                        SNew(SImage)
+                            .Image(FAppStyle::GetBrush("DetailsView.EditRawProperties"))
+                            .ColorAndOpacity(FSlateColor::UseForeground())
+                    ]
                 ]
             ]
 
@@ -1100,6 +1124,126 @@ void SSGDynamicTextAssetBrowser::OpenSelectedDynamicTextAssets()
     UE_LOG(LogSGDynamicTextAssetsEditor, Log, TEXT("Opened %d dynamic text asset editor(s)"), selectedItems.Num());
 }
 
+FReply SSGDynamicTextAssetBrowser::OnPropertyMatrixButtonClicked()
+{
+    EditInPropertyMatrix();
+    return FReply::Handled();
+}
+
+namespace
+{
+    void NotifyPropertyMatrixSkips(const TArray<FString>& SkippedFiles)
+    {
+        constexpr int32 MAX_VISIBLE_SKIPS = 10;
+        TArray<TPair<FString, FString>> visibleSkips;
+        TMap<FString, int32> filenameCounts;
+        for (const FString& skippedFile : SkippedFiles)
+        {
+            UE_LOG(LogSGDynamicTextAssetsEditor, Warning,
+                TEXT("SSGDynamicTextAssetBrowser::EditInPropertyMatrix: Skipped File(%s)"), *skippedFile);
+            if (visibleSkips.Num() >= MAX_VISIBLE_SKIPS)
+            {
+                continue;
+            }
+
+            // Split on ": " so a drive letter stays with the path and the reason stays intact.
+            auto& [path, reason] = visibleSkips.AddDefaulted_GetRef();
+            if (!skippedFile.Split(TEXT(": "), &path, &reason))
+            {
+                reason = skippedFile;
+            }
+            ++filenameCounts.FindOrAdd(FPaths::GetCleanFilename(path));
+        }
+
+        TArray<FText> lines;
+        for (const auto& [path, reason] : visibleSkips)
+        {
+            FString label = FPaths::GetCleanFilename(path);
+            if (label.IsEmpty())
+            {
+                lines.Add(FText::AsCultureInvariant(reason));
+                continue;
+            }
+            if (filenameCounts.FindChecked(label) > 1)
+            {
+                label = FPaths::GetCleanFilename(FPaths::GetPath(path)) / label;
+            }
+            lines.Add(FText::AsCultureInvariant(label + TEXT(": ") + reason));
+        }
+
+        if (SkippedFiles.Num() > MAX_VISIBLE_SKIPS)
+        {
+            lines.Add(FText::Format(INVTEXT("and {0} more"), SkippedFiles.Num() - MAX_VISIBLE_SKIPS));
+        }
+
+        FNotificationInfo notificationInfo(INVTEXT("Property Matrix skipped the following files:"));
+        notificationInfo.WidthOverride = 520.0f;
+        notificationInfo.SubText = FText::Join(INVTEXT("\n"), lines);
+        notificationInfo.Image = FAppStyle::GetBrush("Icons.WarningWithColor");
+        notificationInfo.ExpireDuration = 10.0f;
+        notificationInfo.Hyperlink = FSimpleDelegate::CreateLambda([]()
+        {
+            FGlobalTabmanager::Get()->TryInvokeTab(FName("OutputLog"));
+        });
+        notificationInfo.HyperlinkText = INVTEXT("Open Output Log");
+        FSlateNotificationManager::Get().AddNotification(notificationInfo);
+    }
+}
+
+void SSGDynamicTextAssetBrowser::EditInPropertyMatrix() const
+{
+    TRACE_CPUPROFILER_EVENT_SCOPE(SSGDynamicTextAssetBrowser::EditInPropertyMatrix);
+
+    if (!TileView.IsValid())
+    {
+        return;
+    }
+
+    const TArray<TSharedPtr<FSGDTAAssetListItem>> selectedItems = TileView->GetSelectedItems();
+    TArray<FString> filePaths;
+    filePaths.Reserve(selectedItems.Num());
+    for (const TSharedPtr<FSGDTAAssetListItem>& item : selectedItems)
+    {
+        if (item.IsValid() && !item->FilePath.IsEmpty())
+        {
+            // Browser scans use the process base directory; the matrix treats relative paths as project-relative.
+            filePaths.Add(FPaths::ConvertRelativePathToFull(item->FilePath));
+        }
+    }
+
+    if (filePaths.Num() > PROPERTY_MATRIX_WARNING_THRESHOLD)
+    {
+        const FText message = FText::Format(
+            INVTEXT("Open {0} dynamic text assets in one Property Matrix? Loading this many rows may take a while."),
+            FText::AsNumber(filePaths.Num()));
+        if (FMessageDialog::Open(EAppMsgType::OkCancel, message, INVTEXT("Edit in Property Matrix")) != EAppReturnType::Ok)
+        {
+            return;
+        }
+    }
+
+    // The registry can still return a cached object after its file has been deleted.
+    TArray<FString> skippedFiles;
+    filePaths.RemoveAll([&skippedFiles](const FString& FilePath)
+    {
+        if (FSGDynamicTextAssetFileManager::FileExists(FilePath))
+        {
+            return false;
+        }
+        skippedFiles.Add(FString::Printf(TEXT("%s: File not found."), *FilePath));
+        return true;
+    });
+
+    if (!filePaths.IsEmpty())
+    {
+        skippedFiles.Append(FSGDTAPropertyMatrixToolkit::OpenPropertyMatrix(filePaths));
+    }
+    if (!skippedFiles.IsEmpty())
+    {
+        NotifyPropertyMatrixSkips(skippedFiles);
+    }
+}
+
 bool SSGDynamicTextAssetBrowser::IsOpenButtonEnabled() const
 {
     if (!TileView.IsValid())
@@ -1257,6 +1401,16 @@ bool SSGDynamicTextAssetBrowser::HasExactlyOneItemSelected() const
 
 void SSGDynamicTextAssetBrowser::OnBuildContextMenuExtension(FMenuBuilder& MenuBuilder, const TArray<TSharedPtr<FSGDTAAssetListItem>>& SelectedItems)
 {
+    MenuBuilder.AddMenuEntry(
+        INVTEXT("Edit in Property Matrix"),
+        INVTEXT("Edit the selected dynamic text assets together in one grid."),
+        FSlateIcon(FAppStyle::GetAppStyleSetName(), "DetailsView.EditRawProperties"),
+        FUIAction(
+            FExecuteAction::CreateSP(this, &SSGDynamicTextAssetBrowser::EditInPropertyMatrix),
+            FCanExecuteAction::CreateSP(this, &SSGDynamicTextAssetBrowser::IsOpenButtonEnabled)
+        )
+    );
+
     // Check that all selected items have the same file extension
     FString uniformExtension;
     bool bAllSameExtension = true;
@@ -1536,6 +1690,10 @@ void SSGDynamicTextAssetBrowser::RefreshToolbarButtonStates()
     if (ReferenceViewerButton.IsValid())
     {
         ReferenceViewerButton->SetEnabled(bReferenceViewerEnabled);
+    }
+    if (PropertyMatrixButton.IsValid())
+    {
+        PropertyMatrixButton->SetEnabled(IsOpenButtonEnabled());
     }
 }
 

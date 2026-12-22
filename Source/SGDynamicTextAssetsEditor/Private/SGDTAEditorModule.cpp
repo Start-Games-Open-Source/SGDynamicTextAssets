@@ -3,6 +3,7 @@
 #include "SGDTAEditorModule.h"
 
 #include "Browser/SSGDTABrowser.h"
+#include "CoreGlobals.h"
 #include "Core/SGDynamicTextAsset.h"
 #include "Customization/SGDTAIdCustomization.h"
 #include "Editor/SGDTADetailCustomization.h"
@@ -13,6 +14,8 @@
 #include "Editor/SGDTAEditorCommands.h"
 #include "Customization/SGDTARefCustomization.h"
 #include "Editor/SGDTAEditorToolkit.h"
+#include "Editor/SGDTAPropertyMatrixToolkit.h"
+#include "Editor/SGDTAOpenInstanceRegistry.h"
 #include "SGDTAScanSubsystem.h"
 #include "ReferenceViewer/SSGDTAReferenceViewer.h"
 #include "AssetRegistry/AssetRegistryModule.h"
@@ -34,6 +37,7 @@
 #include "SGDTAEditorLogs.h"
 #include "UObject/ICookInfo.h"
 #include "HAL/FileManager.h"
+#include "HAL/IConsoleManager.h"
 #include "Management/SGDTAFileManager.h"
 #include "Framework/Notifications/NotificationManager.h"
 #include "Widgets/Notifications/SNotificationList.h"
@@ -63,6 +67,27 @@ public:
         // state-changed and ON_FILE_CHANGED subscriptions; destroyed first in
         // ShutdownModule (reverse order of construction).
         SCCStatusCache = MakeUnique<FSGDynamicTextAssetSCCStatusCache>();
+
+        // The open-instance registry owns the one in-memory object per file. It is torn down in
+        // ShutdownModule after the shutdown save hook is unregistered.
+        OpenInstanceRegistry = MakeUnique<FSGDTAOpenInstanceRegistry>();
+        FSGDTAOpenInstanceRegistry::SetModuleInstance(OpenInstanceRegistry.Get());
+
+        PropertyMatrixConsoleCommand = MakeUnique<FAutoConsoleCommand>(
+            TEXT("SGDTA.PropertyMatrix"),
+            TEXT("Open a DTA property matrix. Accepts project-relative or absolute file paths."),
+            FConsoleCommandWithArgsDelegate::CreateLambda([](const TArray<FString>& Args)
+            {
+                const TArray<FString> skippedFiles = FSGDTAPropertyMatrixToolkit::OpenPropertyMatrix(Args);
+                for (const FString& skippedFile : skippedFiles)
+                {
+                    UE_LOG(LogSGDynamicTextAssetsEditor, Warning,
+                        TEXT("FSGDTAPropertyMatrixToolkit::OpenPropertyMatrix: SkippedFile(%s)"), *skippedFile);
+                }
+            }));
+
+        // Forward the registry's dirty changes to the toolkit's browser badge refresh signal.
+        FSGDynamicTextAssetEditorToolkit::BindOpenInstanceRegistry();
 
         // Register TCommands singletons (must outlive all widget/toolkit instances)
         FSGDynamicTextAssetEditorCommands::Register();
@@ -139,8 +164,8 @@ public:
             }
         });
 
-        // Register shutdown hook so unsaved DTA changes prompt a save dialog before the editor closes
-        if (FModuleManager::Get().IsModuleLoaded("MainFrame"))
+        // The editor module can start before MainFrame. Do not miss its only DTA shutdown hook.
+        if (GIsEditor && !IsRunningCommandlet())
         {
             IMainFrameModule& mainFrameModule = FModuleManager::LoadModuleChecked<IMainFrameModule>("MainFrame");
             CanCloseEditorDelegateHandle = mainFrameModule.RegisterCanCloseEditor(
@@ -152,6 +177,8 @@ public:
     virtual void ShutdownModule() override
     {
         UE_LOG(LogSGDynamicTextAssetsEditor, Log, TEXT("SGDynamicTextAssetsEditor module shutdown"));
+
+        PropertyMatrixConsoleCommand.Reset();
 
         // Destroy the SCC status cache first (reverse order of construction) so both of
         // its subscriptions are unregistered and no late OnStatusChanged broadcast can
@@ -170,6 +197,11 @@ public:
             mainFrameModule.UnregisterCanCloseEditor(CanCloseEditorDelegateHandle);
             CanCloseEditorDelegateHandle.Reset();
         }
+
+        // Release the registry's strong object references once the shutdown save hook can no longer run
+        FSGDynamicTextAssetEditorToolkit::UnbindOpenInstanceRegistry();
+        FSGDTAOpenInstanceRegistry::SetModuleInstance(nullptr);
+        OpenInstanceRegistry.Reset();
 
         // Unsubscribe from cook delegates
         UE::Cook::FDelegates::CookStarted.Remove(CookStartedHandle);
@@ -674,6 +706,12 @@ private:
 
     /** Owns the single SCC status cache instance published through FSGDynamicTextAssetSCCStatusCache::Get(). */
     TUniquePtr<FSGDynamicTextAssetSCCStatusCache> SCCStatusCache;
+
+    /** Owns the single open-instance registry published through FSGDTAOpenInstanceRegistry::Get(). */
+    TUniquePtr<FSGDTAOpenInstanceRegistry> OpenInstanceRegistry;
+
+    /** Developer console entry point for opening a property matrix from file paths. */
+    TUniquePtr<FAutoConsoleCommand> PropertyMatrixConsoleCommand = nullptr;
 };
 
 #undef LOCTEXT_NAMESPACE

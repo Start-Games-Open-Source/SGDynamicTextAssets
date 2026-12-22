@@ -8,9 +8,12 @@
 #include "Core/SGDynamicTextAssetVersion.h"
 #include "Editor/SGDTAEditorProxy.h"
 #include "EditorUndoClient.h"
+#include "UObject/StrongObjectPtr.h"
 
 class IDetailsView;
 class SSGDynamicTextAssetRawView;
+class FSGDTAOpenInstanceHandle;
+enum class ESGDTAOpenInstanceChange : uint8;
 
 struct FSGDynamicTextAssetId;
 struct FSGDynamicTextAssetTypeId;
@@ -20,8 +23,8 @@ struct FSGDynamicTextAssetTypeId;
  *
  * Carries no payload by design: observers (e.g. browser tile badges) re-run the
  * authoritative path-keyed HasOpenEditorWithUnsavedChanges() query on broadcast
- * rather than trusting a pushed value. This keeps the toolkit's dirty surface
- * single-sourced in OPEN_EDITORS + DIRTY_OBJECT_CACHE with no parallel state.
+ * rather than trusting a pushed value. The dirty state itself lives in the
+ * open-instance registry, one entry per file, read through live toolkits.
  */
 DECLARE_MULTICAST_DELEGATE(FOnDirtyStateChanged);
 
@@ -82,6 +85,8 @@ public:
     // ~FNotifyHook overrides
 
     // FEditorUndoClient overrides
+    virtual bool MatchesContext(const FTransactionContext& InContext,
+        const TArray<TPair<UObject*, FTransactionObjectEvent>>& TransactionObjectContexts) const override;
     virtual void PostUndo(bool bSuccess) override;
     virtual void PostRedo(bool bSuccess) override;
     // ~FEditorUndoClient overrides
@@ -154,9 +159,17 @@ public:
     static bool SaveOpenEditor(const FString& FilePath);
 
     /**
+     * Refreshes an open single-editor view after another holder wrote the shared object.
+     *
+     * @param FilePath Absolute file path that was saved
+     * @param FormatVersion The serializer format version now on disk
+     */
+    static void NotifyFileSaved(const FString& FilePath, const FSGDynamicTextAssetVersion& FormatVersion);
+
+    /**
      * Registered with IMainFrameModule::RegisterCanCloseEditor to intercept editor shutdown.
-     * Collects all dirty DTAs (open editors + cached dirty objects), shows a modal save dialog,
-     * and returns false to block shutdown if the user cancels.
+     * Lists each dirty registry entry once. Cancelling or making newer edits blocks shutdown.
+     * Unsaved edits stay pending until teardown in case another shutdown check cancels.
      */
     static bool HandleCanCloseEditor();
 
@@ -173,15 +186,30 @@ public:
     /** Returns the absolute path of the file being edited. */
     const FString& GetFilePath() const { return FilePath; }
 
-    bool HasUnsavedChanges() const { return bHasUnsavedChanges; }
+    /**
+     * @return True when the edited object has edits that are not on disk. Reads the shared registry
+     *         entry while this toolkit holds one, so every window on a file reports the same flag.
+     */
+    bool HasUnsavedChanges() const;
+
+    /**
+     * Subscribes OnDirtyStateChanged to the module registry's dirty changes, so a dirty flip made by
+     * any registry holder refreshes the browser badges. Also subscribes to the registry's reset so the
+     * dirty cache facade releases its pinned lookup. Called by the editor module after it publishes
+     * the registry.
+     */
+    static void BindOpenInstanceRegistry();
+
+    /** Undoes BindOpenInstanceRegistry. Called by the editor module before it destroys the registry. */
+    static void UnbindOpenInstanceRegistry();
 
     /**
      * Broadcast whenever an asset's dirty state may have changed (any dirty/clean transition).
      *
      * This is a coarse, parameterless re-query signal: on broadcast, observers should re-run
      * HasOpenEditorWithUnsavedChanges(FilePath) for the paths they care about rather than
-     * assume a specific asset changed. This includes path moves, deletes, successful cached saves
-     * and bulk save/discard at shutdown.
+     * assume a specific asset changed. This includes path moves, deletes and successful saves
+     * of open or cached edits, including saves at shutdown.
      */
     static FOnDirtyStateChanged OnDirtyStateChanged;
 
@@ -238,7 +266,11 @@ private:
     /** SCC status cache change handler: regenerates the toolbar so Check Out re-evaluates its enablement. */
     void HandleSCCStatusChanged();
 
-    /** Adopts cached edits only when their provider identity still matches the file at FilePath. */
+    /**
+     * Restores a closed window's unsaved edit from the registry, where it lives as a dirty entry, by
+     * acquiring that entry. Only adopts when its provider identity still matches the file at FilePath;
+     * a mismatched entry is discarded instead.
+     */
     bool TryAdoptCachedDirtyEdit();
 
     /** Focuses a registered editor only when its asset identity still matches the file at PathKey. */
@@ -255,16 +287,20 @@ private:
     /** Constructs the parent class hyperlink in the top-right corner of the editor's menu bar. */
     void ConstructParentClassHyperlink();
 
-    /** Loads the dynamic text asset from FilePath into EditedDynamicTextAsset. */
+    /**
+     * Loads the dynamic text asset at FilePath. Acquires the shared object from the registry on first
+     * load, or reloads the held entry from disk through the registry when this toolkit already holds one.
+     */
     bool LoadFromFile();
 
     /**
-     * Saves the in-memory dynamic text asset to its JSON file on disk.
+     * Saves the in-memory dynamic text asset to its file on disk.
      *
      * @param bSkipValidation  If true, bypasses validation and warning dialogs.
      *                         Used during shutdown saves where validation is handled externally.
+     * @param bPromptForReadOnly Only an explicit editor save may offer to make a file writable.
      */
-    bool SaveToFile(bool bSkipValidation = false);
+    bool SaveToFile(bool bSkipValidation, bool bPromptForReadOnly);
 
     /**
      * Saves the open or cached edit for a normalized absolute path. Returns true when nothing is pending.
@@ -274,8 +310,12 @@ private:
      */
     static bool SavePendingEdits(const FString& PathKey, bool bSkipValidation);
 
-    void MarkDirty();
+    /** Commit the focused DTA field before taking the editor-wide dirty snapshot. */
+    static void Internal_CommitFocusedEdit();
+
+    void MarkDirty(const FGuid* TransactionOperationId = nullptr);
     void MarkClean();
+    void MarkCleanIfRevisionMatches(uint32 ExpectedRevision);
 
     void OnPropertyChanged(const FPropertyChangedEvent& PropertyChangedEvent);
 
@@ -291,6 +331,91 @@ private:
     void RefreshRawView();
 
     FReply OnCopyToClipboard(const FString& TextToCopy) const;
+
+    /**
+     * Makes sure this toolkit holds the registry entry for its edited object. A toolkit that was given an
+     * object without an acquisition adopts it into the registry, pushing its own format version into the
+     * new entry, and a dirty toolkit marks the entry dirty. Does nothing when already bound, when there is
+     * no path or object, or when the path already holds a different object.
+     *
+     * @param bSubscribe Whether to subscribe to registry notifications. False only from the destructor.
+     * @return True when this toolkit holds an entry afterward
+     */
+    bool Internal_EnsureInstance(bool bSubscribe);
+
+    /**
+     * Called by the destructor when a dirty window could not leave its edit behind. Logs a warning naming
+     * the path when a different object holds it, because this window's unsaved edits are dropped.
+     */
+    void Internal_WarnIfClosingEditDropped() const;
+
+    /**
+     * Takes ownership of an acquisition and mirrors the entry's object, format version and dirty flag.
+     *
+     * @param Handle The acquisition returned by the registry
+     * @param bSubscribe Whether to subscribe to registry notifications
+     */
+    void Internal_BindInstance(const TSharedPtr<FSGDTAOpenInstanceHandle>& Handle, bool bSubscribe);
+
+    /** Releases this toolkit's acquisition, if any. A dirty entry stays cached; a clean one is removed. */
+    void Internal_ReleaseInstance();
+
+    /**
+     * Re-acquires under FilePath when the held entry ended up under a different key. When a different
+     * object already holds FilePath, keeps the entry under its old key and logs a warning instead.
+     */
+    void Internal_RealignInstanceKey();
+
+    /** Subscribes to the registry's change and rename notifications once. */
+    void Internal_SubscribeRegistry();
+
+    /** Removes the registry subscriptions made by Internal_SubscribeRegistry. */
+    void Internal_UnsubscribeRegistry();
+
+    /**
+     * @return The held registry entry's format version while this window is bound to a live entry. Falls back
+     *         to this toolkit's own LoadedFileFormatVersion only while unbound (or after the entry was dropped).
+     */
+    FSGDynamicTextAssetVersion Internal_GetLoadedFileFormatVersion() const;
+
+    /**
+     * Records a format version on this toolkit and, while bound, on the held entry, so both copies stay
+     * in sync. A version written to the toolkit copy before binding reaches the entry when Internal_EnsureInstance
+     * adopts the object.
+     */
+    void Internal_SetLoadedFileFormatVersion(const FSGDynamicTextAssetVersion& InVersion);
+
+    /** Mirrors the held entry's object into the edited object pointers. */
+    void Internal_SyncObjectFromInstance();
+
+    /** Registry change handler: mirrors dirty flips and rebinds after a reload made by another holder. */
+    void Internal_HandleInstanceChanged(const FString& PathKey, ESGDTAOpenInstanceChange Change);
+
+    /** Registry rename handler: moves this toolkit's window registration and FilePath with its entry. */
+    void Internal_HandleInstanceRenamed(const FString& OldPathKey, const FString& NewPathKey);
+
+    /**
+     * Forwards the registry's dirty changes to OnDirtyStateChanged unless the toolkit drove the change.
+     * Also releases the object pinned by the dirty cache facade's last Find on every registry change.
+     */
+    static void Internal_ForwardRegistryChange(const FString& PathKey, ESGDTAOpenInstanceChange Change);
+
+    /** Registry reset handler: releases the object pinned by the dirty cache facade's last Find. */
+    static void Internal_HandleRegistryReset();
+
+    /** Registers an object as a closed window's dirty edit: a dirty registry entry with no holders. */
+    static void Internal_AddCachedDirtyEdit(const FString& PathKey, UObject* Object,
+        const FSGDynamicTextAssetVersion& InLoadedFileFormatVersion);
+
+    /**
+     * Reads a closed window's dirty edit: a dirty registry entry with no holders.
+     * @return True when one exists; OutObject and OutVersion are set only then
+     */
+    static bool Internal_FindCachedDirtyEdit(const FString& PathKey, TStrongObjectPtr<UObject>& OutObject,
+        FSGDynamicTextAssetVersion& OutVersion);
+
+    /** Drops a closed window's dirty edit. @return 1 when an unheld entry was dropped, otherwise 0 */
+    static int32 Internal_RemoveCachedDirtyEdit(const FString& PathKey);
 
     /** Normalized absolute path to the file being edited, in any serializer format. Empty once a delete detaches this toolkit. */
     FString FilePath;
@@ -312,25 +437,124 @@ private:
 
     TSharedPtr<SSGDynamicTextAssetRawView> RawView = nullptr;
 
+    /**
+     * This window's acquisition of the shared registry entry for FilePath. Null until the toolkit loads,
+     * adopts or is first edited, and again after a delete detaches it. The edited object, format version
+     * and dirty flag below mirror the entry while this is set.
+     */
+    TSharedPtr<FSGDTAOpenInstanceHandle> InstanceHandle = nullptr;
+
     /** Format version of the file as it was last loaded from disk. Used to detect upgrades on save. */
     FSGDynamicTextAssetVersion LoadedFileFormatVersion;
 
-    /** True when the in-memory state differs from the file on disk. */
+    /** This window's copy of the dirty flag. The held registry entry is authoritative while bound. */
     uint8 bHasUnsavedChanges : 1 = 0;
+
+    /** Set while this toolkit reloads its own entry, so its change handler does not rebind twice. */
+    uint8 bApplyingOwnReload : 1 = 0;
+    mutable FGuid PendingUndoRedoOperationId = {};
 
     /** Handle for the SCC status cache subscription that drives live Check Out enablement; removed in the destructor. */
     FDelegateHandle SCCStatusChangedHandle;
 
-    /** Weak references to all currently open toolkits, keyed by normalized absolute path. */
+    /** Handle for the registry change subscription; removed in the destructor. */
+    FDelegateHandle InstanceChangedHandle;
+
+    /** Handle for the registry rename subscription; removed in the destructor. */
+    FDelegateHandle InstanceRenamedHandle;
+
+    /**
+     * Window lookup: weak references to the live toolkit for each file, keyed by normalized absolute path.
+     * Used to focus an open window and to find the window a lifecycle notification should update. Object
+     * ownership and dirty state live in the open-instance registry.
+     */
     static TMap<FString, TWeakPtr<FSGDynamicTextAssetEditorToolkit>> OPEN_EDITORS;
 
-    /** Entry for caching a dirty UObject when an editor tab is closed with unsaved changes. */
+    /** A copy of a closed window's dirty edit: the object and the format version it was loaded with. */
     struct FDirtyObjectCacheEntry
     {
         TStrongObjectPtr<UObject> Object;
         FSGDynamicTextAssetVersion LoadedFileFormatVersion;
     };
 
-    /** Cached dirty objects for editors that were closed with unsaved changes. Keyed by normalized absolute path. */
-    static TMap<FString, FDirtyObjectCacheEntry> DIRTY_OBJECT_CACHE;
+    /**
+     * Map-shaped view of closed windows' dirty edits. They are stored as registry entries that are dirty
+     * with no holders; this view keeps the map vocabulary (Add, Find, Contains, Remove) for existing callers.
+     *
+     * The two writers are not symmetric:
+     * - Add replaces a different object at the same key by calling the registry's NotifyDeleted on it, even
+     *   when an open window still holds that entry.
+     * - Remove only drops an entry that no window holds; a held entry is left alone and reports 0.
+     */
+    class FDirtyObjectCacheFacade
+    {
+    public:
+        /**
+         * Stores Entry as a closed window's dirty edit. A different object already at the path is deleted
+         * from the registry first, whether or not a window holds it.
+         */
+        void Add(const FString& PathKey, FDirtyObjectCacheEntry&& Entry)
+        {
+            ResetView();
+            Internal_AddCachedDirtyEdit(PathKey, Entry.Object.Get(), Entry.LoadedFileFormatVersion);
+        }
+
+        /**
+         * Test-oriented lookup that keeps the map-style signature the existing tests use. Prefer the registry
+         * for production code.
+         *
+         * The result points into a view slot that holds a strong reference to the object. The slot is cleared
+         * by the next call on this object, by any registry change notification (including drops when a module
+         * unloads), by a registry Reset and by UnbindOpenInstanceRegistry, so read the result immediately.
+         *
+         * @return A view of the closed window's dirty edit at the path, or null when there is none.
+         */
+        const FDirtyObjectCacheEntry* Find(const FString& PathKey)
+        {
+            ResetView();
+            if (!Internal_FindCachedDirtyEdit(PathKey, FoundView.Object, FoundView.LoadedFileFormatVersion))
+            {
+                return nullptr;
+            }
+            return &FoundView;
+        }
+
+        /** @return True when the path has a closed window's dirty edit. */
+        bool Contains(const FString& PathKey) const
+        {
+            TStrongObjectPtr<UObject> probeObject;
+            FSGDynamicTextAssetVersion probeVersion;
+            return Internal_FindCachedDirtyEdit(PathKey, probeObject, probeVersion);
+        }
+
+        /**
+         * Drops the closed window's dirty edit at the path. Only an entry no window holds is dropped.
+         * @return The number of entries dropped
+         */
+        int32 Remove(const FString& PathKey)
+        {
+            ResetView();
+            return Internal_RemoveCachedDirtyEdit(PathKey);
+        }
+
+        /** Releases the object held by the last Find. */
+        void ResetView()
+        {
+            FoundView.Object.Reset();
+            FoundView.LoadedFileFormatVersion = FSGDynamicTextAssetVersion();
+        }
+
+    private:
+        /** The slot Find returns a pointer to. */
+        FDirtyObjectCacheEntry FoundView;
+    };
+
+    /** Closed windows' dirty edits, keyed by normalized absolute path. Served by the open-instance registry. */
+    static FDirtyObjectCacheFacade DIRTY_OBJECT_CACHE;
+
+    /** Handle for the registry change subscription made by BindOpenInstanceRegistry. */
+    static FDelegateHandle REGISTRY_CHANGED_HANDLE;
+
+    /** Handle for the registry reset subscription made by BindOpenInstanceRegistry. */
+    static FDelegateHandle REGISTRY_RESET_HANDLE;
 };

@@ -54,7 +54,7 @@ Credit to **Start Games Open Source** must remain intact in any copy or distribu
 - **Asset bundles**: Tag `TSoftObjectPtr`/`TSoftClassPtr` properties with named bundles for selective batch loading via `FStreamableManager`
 - **Instanced sub-objects**: Support for `Instanced` UPROPERTYs with polymorphic serialization across all formats
 - **Semantic versioning**: Major.Minor.Patch versioning with automatic migration on breaking changes
-- **Editor tooling**: Browser, inline editor, reference viewer, property customizations, source control integration
+- **Editor tooling**: Browser, single-asset editor, mixed-class and mixed-format Property Matrix, reference viewer, multi-object property customizations, source control integration
 - **Server integration**: Optional backend override layer for live data (hot-fixes, A/B testing)
 - **Binary cook pipeline**: Compresses assets to `.dta.bin` with a binary manifest (`dta_manifest.bin`) for O(1) lookups in packaged builds
 - **Automatic cook inclusion**: Soft-referenced assets in DTAs are automatically included in packaged builds via `ModifyCook` delegate

@@ -22,13 +22,14 @@
 
 ### Editor Tools
 - [Dynamic Text Asset Browser](Editor/DynamicTextAssetBrowser.md): Browsing, creating, duplicating, renaming, deleting, validation, source-control visuals and Revision Control submenu
+  - [Property Matrix](Editor/DynamicTextAssetBrowser.md#property-matrix): Open mixed DTA selections, pin columns, Save All and Revert
   - [Tile Status Overlays](Editor/DynamicTextAssetBrowser.md#tile-status-overlays): Source-control badge and unsaved-change star on each tile
   - [Revision Control Submenu](Editor/DynamicTextAssetBrowser.md#revision-control-submenu): Refresh, Mark For Add, Check In, History, Diff Against Depot, Revert
 - [Dynamic Text Asset Editor](Editor/DynamicTextAssetEditor.md): Property editing, saving, reverting, Raw View, Revision Control toolbar and status indicator
   - [Source Control Status Indicator](Editor/DynamicTextAssetEditor.md#source-control-status-indicator): Always-visible provider status icon in the toolkit header
   - [Revision Control](Editor/DynamicTextAssetEditor.md#revision-control): Toolbar section with Check Out, Mark For Add, and Revert
 - [Reference Viewer](Editor/ReferenceViewer.md): Viewing referencers and dependencies
-- [Property Customizations](Editor/PropertyCustomizations.md): FSGDynamicTextAssetRef picker, identity display
+- [Property Customizations](Editor/PropertyCustomizations.md): FSGDynamicTextAssetRef picker, identity display and multi-object Details behavior
 - [Source Control](Editor/SourceControl.md): Tile status badges and the unsaved-change star, Revision Control affordances, automatic status refresh, Diff Against Depot, and author-level auto source control
   - [Source Control Workflow](Editor/SourceControl.md#source-control-workflow): The check out, edit, diff, revert, and check in loop
   - [Tile Status Visuals](Editor/SourceControl.md#tile-status-visuals): Provider badge, unsaved-change star, and tile tooltip

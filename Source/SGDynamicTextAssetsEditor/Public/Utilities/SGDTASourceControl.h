@@ -6,6 +6,19 @@
 
 #include "SGDTASourceControl.generated.h"
 
+/** Failure to check out one path during a batch operation. */
+struct SGDYNAMICTEXTASSETSEDITOR_API FSGDTASourceControlFileFailure
+{
+	/** Absolute path that could not be checked out. */
+	FString FilePath = FString();
+
+	/** User-facing reason why checkout failed or was refused. */
+	FText Reason = FText::GetEmpty();
+
+	/** A lock skips the file rather than counting as a failed write. */
+	uint8 bCheckedOutByOther : 1 = false;
+};
+
 /**
  * Source control status for dynamic text asset files.
  * Maps to Unreal's internal source control states.
@@ -109,6 +122,15 @@ public:
 	 * @return True if all checkouts were successful.
 	 */
 	static bool CheckOutFiles(const TArray<FString>& FilePaths);
+
+	/**
+	 * Checks out eligible files with one provider operation and reports each file that could not be checked out.
+	 *
+	 * @param FilePaths Paths that passed the caller's source-control preflight
+	 * @param OutFailures Per-file failures; cleared before processing
+	 * @return True when every path was writable from source control's perspective
+	 */
+	static bool CheckOutFiles(const TArray<FString>& FilePaths, TArray<FSGDTASourceControlFileFailure>& OutFailures);
 
 	/**
 	 * Marks multiple files for add in source control.

@@ -100,7 +100,13 @@ private:
     /** Opens all selected dynamic text assets in their own editor tabs */
     void OpenSelectedDynamicTextAssets();
 
-    /** Returns true when 1+ items are selected (enables Open and Enter shortcut) */
+    /** Opens the current tile selection in the Property Matrix. */
+    FReply OnPropertyMatrixButtonClicked();
+
+    /** Opens one matrix for the selected paths and reports any files that could not open. */
+    void EditInPropertyMatrix() const;
+
+    /** Enables Open and the Property Matrix when a selected item has a file path. */
     bool IsOpenButtonEnabled() const;
 
     /** Refreshes the tile view based on the selected type */
@@ -228,6 +234,9 @@ private:
     // Guard against accidental bulk open: confirm if more than 10 items selected
     static constexpr int32 BULK_OPEN_WARNING_THRESHOLD = 10;
 
+    /** A single grid can handle larger selections than separate editor tabs. */
+    static constexpr int32 PROPERTY_MATRIX_WARNING_THRESHOLD = 100;
+
     /** The splitter between type tree and asset grid */
     TSharedPtr<SSplitter> MainSplitter = nullptr;
 
@@ -267,4 +276,5 @@ private:
     TSharedPtr<SButton> DuplicateButton = nullptr;
     TSharedPtr<SButton> ShowInExplorerButton = nullptr;
     TSharedPtr<SButton> ReferenceViewerButton = nullptr;
+    TSharedPtr<SButton> PropertyMatrixButton = nullptr;
 };

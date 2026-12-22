@@ -110,8 +110,10 @@ private:
 	/** Reads the current FSGDynamicTextAssetRef values from the property handle */
 	void ReadCurrentValues();
 
+	void OnPropertyValueChanged();
+
 	/** Writes updated values back to the property handle */
-	void WriteValues(const FSGDynamicTextAssetId& NewId, const FString& NewUserFacingId);
+	bool WriteValues(const FSGDynamicTextAssetId& NewId, const FString& NewUserFacingId);
 
 	/** Returns the TypeFilter class from the meta tag on the UPROPERTY */
 	UClass* GetTypeFilterClass() const;
@@ -130,6 +132,8 @@ private:
 
 	/** Currently selected UserFacingId */
 	FString CurrentUserFacingId;
+
+	uint8 bHasMultipleValues : 1 = false;
 
 	/** All available entries (unfiltered) */
 	TArray<TSharedPtr<FSGDTAPickerEntry>> AllEntries;

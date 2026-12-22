@@ -71,6 +71,7 @@ The tile tooltip adds two lines below the base asset information when they apply
 | **New** | Opens the Create Dialog to make a new dynamic text asset |
 | **Refresh** | Rescans the file system and updates the display |
 | **Reference Viewer** | Opens the [Reference Viewer](ReferenceViewer.md) for the selected asset |
+| **Edit in Property Matrix** | Opens the selected DTAs together in one matrix. Currently enabled for one or more selected DTAs. Use the context menu to open a single DTA. |
 | **Show in Explorer** | Opens the file's location in the OS file browser |
 | **Rename** | Opens a rename dialog for the selected asset |
 | **Delete** | Deletes the selected asset(s) (with confirmation) |
@@ -93,6 +94,7 @@ The Validate All button (icon-only, right side of toolbar) runs validation acros
 Right-click an item in the asset grid for additional operations:
 
 - **Open / Edit**: Open in the Dynamic Text Asset Editor
+- **Edit in Property Matrix**: Open one or more selected DTAs together. It accepts mixed classes and JSON, XML or YAML files.
 - **Duplicate**: Opens a dialog to enter a new UserFacingId for the copy
 - **Rename**: Opens a dialog to enter a new UserFacingId (GUID stays the same)
 - **Delete**: Removes the file with a confirmation prompt
@@ -172,6 +174,7 @@ The status bar at the bottom shows `"X of Y selected"` when multiple items are s
 | Operation | Multi-Select | Notes |
 |-----------|:------------:|-------|
 | Open / Edit | Yes | Opens one editor tab per selected item. Shows a confirmation dialog if more than 10 items are selected. |
+| Edit in Property Matrix | Yes | Opens selected files together in one matrix, including mixed classes and formats. The current toolbar action also opens one selected DTA; the context menu supports one or more. |
 | Delete | Yes | Confirmation dialog shows count instead of individual name for bulk deletes. Single refresh after all deletions. |
 | Validate | Yes | Validates all selected items as a batch |
 | Rename | No | Requires exactly 1 item selected |
@@ -211,5 +214,31 @@ The **Include Child Types** checkbox state is saved to `GEditorPerProjectIni` un
 ## Bulk Open Warning
 
 Opening more than 10 items simultaneously triggers a confirmation dialog to prevent accidental editor tab flooding. The threshold is defined by `BULK_OPEN_WARNING_THRESHOLD = 10`.
+
+Opening more than 100 DTAs in one Property Matrix triggers a separate confirmation because loading a large grid may take a while. Cancel leaves the matrix closed. The threshold applies to matrix opening, not to the existing multi-editor Open action.
+
+## Property Matrix
+
+Open the DTA Property Matrix from the browser's **Edit in Property Matrix** context-menu action or toolbar button. The context menu supports one or more selected DTAs. The toolbar currently enables for one or more selected DTAs with a valid file path. The intended toolbar behavior is to require multiple DTAs, but that restriction is not implemented yet. For a one-row matrix, use the browser context menu or developer console command `SGDTA.PropertyMatrix <path>`. The single DTA editor has no matrix button.
+
+The matrix combines DTAs across classes and supported text formats, including JSON, XML and YAML. Each row represents one DTA. The grid includes a read-only dirty-state gutter, a read-only **Format** column, a read-only **Name** column showing `UserFacingId`, and editable property columns. The **Pinned Columns** tab has a searchable, categorized property tree. Default columns are taken from the most frequent class in the selection; additional properties can be pinned from the tree. Unreal's table rules apply to mixed classes: every DTA has a row, and a cell is empty when that row's class does not define the column's property. Each DTA keeps its own serializer format when saved.
+
+The **Details** and **Pinned Columns** views edit the selected rows. With no rows selected, they target all DTAs in the matrix. Multi-object customizations apply supported edits to every selected object. Identity fields are read-only; the identity section displays **Multiple values** for a multi-object selection.
+
+### Save All and Revert
+
+Use **Save All** to save every dirty DTA, **Save Selected** for dirty selected rows, **Revert Selected** to reload dirty selected rows from disk, or **Revert All** to reload every dirty row. Revert confirms the number of files and discards their unsaved edits. A matrix and any single editor open on the same DTA share one in-memory object, so edits, dirty state, save and revert remain consistent.
+
+Save All prepares every dirty file before writing. Errors skip only the affected file and leave it dirty. If validation warnings exist, one dialog groups them by file:
+
+- **Save All** writes eligible files, including those with warnings.
+- **Save Without Warned Files** writes files without warnings and leaves warned files dirty.
+- **Cancel** writes nothing.
+
+If there are errors but no warnings, the report offers **Save Remaining Files** or **Cancel**. Source control checks and batch checkout happen once for eligible files. Files still read-only on disk appear together in one dialog: **Make Writable** clears the selected files' read-only attribute and saves them, **Skip** saves the writable files and leaves the rest dirty, or **Cancel** writes nothing. Cancel does not undo checkouts already completed during the earlier source-control preflight. Read-only content-root detection is not implemented yet; the write-permission check currently handles the on-disk read-only attribute only.
+
+Saving is partial-success, not atomic. A failed file does not roll back files already saved. The notification says **Saved X of Y**; select **View details** for each file's saved, skipped or failed result and reason. A row tooltip also explains why a file did not save. Save All does not check for duplicate `UserFacingId` values because these identity fields cannot be edited in the matrix, and the same name is valid in different class folders.
+
+The open action skips files that are missing, unreadable, abstract or have an unresolved class, and reports the reason while opening the remaining files. A repeated open of the same path set focuses the existing matrix. The editor uses one shared transaction stack, so undo or redo operates on the latest edit across matrix cells, matrix Details and single-editor windows.
 
 [Back to Table of Contents](../TableOfContents.md)

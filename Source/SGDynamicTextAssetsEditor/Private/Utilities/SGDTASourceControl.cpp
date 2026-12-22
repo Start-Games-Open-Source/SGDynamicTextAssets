@@ -158,21 +158,22 @@ bool FSGDynamicTextAssetSourceControl::IsCheckedOutByOther(const FString& FilePa
 		return false;
 	}
 
-	ISourceControlProvider& SourceControlProvider = ISourceControlModule::Get().GetProvider();
-	const FSourceControlStatePtr FileState = SourceControlProvider.GetState(FilePath, EStateCacheUsage::Use);
-	
-	if (!FileState.IsValid())
+	ISourceControlProvider& sourceControlProvider = ISourceControlModule::Get().GetProvider();
+	const FSourceControlStatePtr fileState = sourceControlProvider.GetState(FilePath, EStateCacheUsage::Use);
+	if (!fileState.IsValid())
 	{
 		return false;
 	}
 
-	if (FileState->IsCheckedOutOther())
+	// Some providers fill the owner even when the current user holds the lock.
+	FString otherUser;
+	if (!fileState->IsCheckedOutOther(&otherUser))
 	{
-		OutUsername = FileState->GetOtherUserBranchCheckedOuts();
-		return true;
+		return false;
 	}
 
-	return false;
+	OutUsername = MoveTemp(otherUser);
+	return true;
 }
 
 bool FSGDynamicTextAssetSourceControl::IsSourceControlEnabled()
@@ -232,6 +233,112 @@ bool FSGDynamicTextAssetSourceControl::CheckOutFiles(const TArray<FString>& File
 	}
 	
 	return SourceControlProvider.Execute(ISourceControlOperation::Create<FCheckOut>(), FilesToCheckOut) == ECommandResult::Succeeded;
+}
+
+bool FSGDynamicTextAssetSourceControl::CheckOutFiles(
+	const TArray<FString>& FilePaths,
+	TArray<FSGDTASourceControlFileFailure>& OutFailures)
+{
+	OutFailures.Reset();
+	if (!IsSourceControlEnabled())
+	{
+		return true;
+	}
+
+	if (FilePaths.IsEmpty())
+	{
+		return true;
+	}
+
+	const auto recordCheckoutConflict = [&OutFailures](const FString& FilePath, const FSourceControlStatePtr& State)
+	{
+		FString otherUser;
+		if (!State->IsCheckedOutOther(&otherUser))
+		{
+			return false;
+		}
+
+		FSGDTASourceControlFileFailure& failure = OutFailures.AddDefaulted_GetRef();
+		failure.FilePath = FilePath;
+		failure.bCheckedOutByOther = true;
+		failure.Reason = otherUser.IsEmpty()
+			? INVTEXT("The file is checked out by another user.")
+			: FText::Format(INVTEXT("The file is checked out by {0}."), FText::FromString(otherUser));
+		return true;
+	};
+
+	ISourceControlProvider& sourceControlProvider = ISourceControlModule::Get().GetProvider();
+	TArray<FString> filesToCheckOut;
+	for (const FString& filePath : FilePaths)
+	{
+		const FSourceControlStatePtr fileState = sourceControlProvider.GetState(filePath, EStateCacheUsage::Use);
+		if (!fileState.IsValid())
+		{
+			FSGDTASourceControlFileFailure failure;
+			failure.FilePath = filePath;
+			failure.Reason = INVTEXT("Source control status is unavailable.");
+			OutFailures.Add(MoveTemp(failure));
+			continue;
+		}
+
+		if (fileState->IsCheckedOut())
+		{
+			continue;
+		}
+
+		if (!fileState->IsSourceControlled())
+		{
+			continue;
+		}
+
+		if (recordCheckoutConflict(filePath, fileState))
+		{
+			continue;
+		}
+
+		filesToCheckOut.Add(filePath);
+	}
+
+	if (filesToCheckOut.IsEmpty())
+	{
+		return OutFailures.IsEmpty();
+	}
+
+	const ECommandResult::Type checkoutResult =
+		sourceControlProvider.Execute(ISourceControlOperation::Create<FCheckOut>(), filesToCheckOut);
+	if (checkoutResult == ECommandResult::Succeeded)
+	{
+		return OutFailures.IsEmpty();
+	}
+
+	for (const FString& filePath : filesToCheckOut)
+	{
+		const FSourceControlStatePtr refreshedState = sourceControlProvider.GetState(filePath, EStateCacheUsage::ForceUpdate);
+		if (refreshedState.IsValid())
+		{
+			if (recordCheckoutConflict(filePath, refreshedState))
+			{
+				continue;
+			}
+
+			if (refreshedState->IsCheckedOut())
+			{
+				continue;
+			}
+
+			if (!refreshedState->IsSourceControlled())
+			{
+				continue;
+			}
+		}
+
+		FSGDTASourceControlFileFailure failure;
+		failure.FilePath = filePath;
+		failure.Reason = INVTEXT("Source control could not check out this file.");
+		OutFailures.Add(MoveTemp(failure));
+	}
+
+	return OutFailures.IsEmpty();
 }
 
 bool FSGDynamicTextAssetSourceControl::MarkFilesForAdd(const TArray<FString>& FilePaths)
