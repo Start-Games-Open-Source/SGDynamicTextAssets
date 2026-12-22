@@ -12,6 +12,7 @@ public class SGDynamicTextAssetsTests : ModuleRules
         {
             "Core",
             "CoreUObject",
+            "DataValidation",
             "DeveloperToolSettings",
             "Engine",
             "Json",

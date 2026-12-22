@@ -4,7 +4,7 @@
 
 ## Cook Commandlet
 
-`USGDynamicTextAssetCookCommandlet` converts `.dta.json` source files to compressed `.dta.bin` binary files for packaged builds.
+`USGDynamicTextAssetCookCommandlet` converts DTA source files to compressed `.dta.bin` binary files for packaged builds.
 
 ### Usage
 
@@ -31,9 +31,17 @@ If the search did not start at launch, because the plugin's `Config/Engine.ini` 
 |------|-------------|
 | `-output=Path` | Override the output directory, relative to the project directory. Default: `Content/_SGDynamicTextAssetsCooked/`. The pre-cook clean and `-clean` act on this directory only. |
 | `-class=Name` | Incremental re-cook of one class, for example `-class=WeaponData` or `-class=UWeaponData`. A leading `U` followed by an uppercase letter is ignored, the comparison is otherwise case-insensitive, and subclasses are not included. For a class whose own name starts with `U` and an uppercase letter (such as `UIThemeData`), pass the name without the C++ prefix. Only that class's `.dta.bin` files and manifest entries are replaced, and every other class's output and manifest entries stay. Stale files of that class are deleted unless the pre-clean is off or `-noclean` is set. The existing manifest must be readable, and when the class has files, a source whose class or Id cannot be read (malformed, a type with no DTA class such as a mistyped TypeId, or an invalid Id) fails the cook, as in a full cook. If the output directory has no manifest yet (a fresh workspace, or after `-clean` or the post-package cleanup), the cook still succeeds with a Warning and writes a manifest that lists only that class, so run a full cook first. Carried-over output keeps the cook settings it was made with, so run a full cook after changing them. A class that matches no files cooks and deletes nothing. With `-validate`, only the files readable as that class are validated and nothing is cooked or deleted. Unlike a `-class` cook, `-validate -class` skips sources whose class or Id cannot be read, so run `-validate` without `-class` to catch everything a `-class` cook can fail on. See [Cook Pipeline](../Serialization/CookPipeline.md#class-filtered-cooks). |
-| `-validate` | Validation-only mode: checks all files (with `-class`, only the files readable as that class, and unreadable sources are skipped) but does not produce binary output |
+| `-validate` | Runs [plugin and engine validation](#dta-validation) without binary output. Checks all files unless `-class` is supplied, in which case only files readable as that class are checked and unreadable sources are skipped. |
 | `-clean` | Clean-only mode: deletes root-level `.dta.bin` files and the entire `_Generated/` directory in the output directory, the default or `-output`, without cooking. Refuses protected locations such as the DTA source root. Mutually exclusive with `-validate` |
 | `-noclean` | Skips pre-cook directory cleaning. Use for build machines that reuse cooked output for faster iterative builds |
+
+### DTA Validation
+
+Use `-run=SGDynamicTextAssetCook -validate` to check DTA rules without cooking. This mode, the cook commandlet's normal validation pass and the automatic DTA cook all use `EDataValidationUsecase::Commandlet`. For each successfully deserialized DTA, plugin checks run first, then `IsDataValid()` and enabled project editor validators. Engine errors fail validation just like plugin errors. Warnings alone pass and are not listed for passing files.
+
+The cook commandlet requires the Asset Registry module before validation starts. During per-object validation, check the log for **Skipping project validators**. The bridge logs this warning if `GEditor`, `UEditorValidatorSubsystem` or the registry is unavailable, or if the registry is still loading after a wait. Plugin checks and direct `IsDataValid()` still run. A completed registry scan does not guarantee that all validators have registered. See [Validator Availability](../Core/Validation.md#validator-availability).
+
+`-run=SGDynamicTextAssetValidation` checks for broken DTA references in Blueprints and DTA files, not per-DTA validation rules. Unreal's `-run=DataValidation` does not discover loose DTA files.
 
 ### Examples
 

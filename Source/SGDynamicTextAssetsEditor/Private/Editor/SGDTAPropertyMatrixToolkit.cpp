@@ -34,6 +34,7 @@
 #include "Layout/WidgetPath.h"
 #include "Misc/App.h"
 #include "Misc/CoreDelegates.h"
+#include "Misc/DataValidation.h"
 #include "Misc/ITransaction.h"
 #include "Misc/Paths.h"
 #include "Misc/MessageDialog.h"
@@ -53,6 +54,7 @@
 #include "UObject/EnumProperty.h"
 #include "UObject/ObjectKey.h"
 #include "UObject/StrongObjectPtr.h"
+#include "UObject/TextProperty.h"
 #include "UObject/UObjectGlobals.h"
 #include "UObject/UnrealType.h"
 #include "UserInterface/PropertyTable/PropertyTableConstants.h"
@@ -2929,7 +2931,7 @@ bool FSGDTAPropertyMatrixToolkit::SaveRows(const TArray<FDirtyRow>& Rows)
         const TStrongObjectPtr<UObject> object(instance->GetEditedObject());
         const FSGDynamicTextAssetVersion formatVersion = instance->GetLoadedFileFormatVersion();
         FSGDTAPreparedWrite& prepared = preparedWrites.Add_GetRef(FSGDynamicTextAssetWritePipeline::Prepare(
-            pathKey, object.Get(), formatVersion, preparePolicy));
+            pathKey, object.Get(), formatVersion, preparePolicy, EDataValidationUsecase::Save));
         prepared.PreparedRevision = row.Revision;
 
         bool bHasValidationProblem = prepared.Validation.HasErrors();

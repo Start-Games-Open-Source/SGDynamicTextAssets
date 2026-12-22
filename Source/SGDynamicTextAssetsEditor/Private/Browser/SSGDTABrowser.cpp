@@ -30,6 +30,7 @@
 #include "ISourceControlProvider.h"
 #include "SourceControlOperations.h"
 #include "Misc/ConfigCacheIni.h"
+#include "Misc/DataValidation.h"
 #include "Misc/MessageDialog.h"
 #include "Misc/Paths.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
@@ -1023,7 +1024,8 @@ void SSGDynamicTextAssetBrowser::ValidateDynamicTextAssets(const TArray<FString>
     for (const FString& filePath : FilePaths)
     {
         TArray<FString> errors;
-        if (FSGDynamicTextAssetCookUtils::ValidateDynamicTextAssetFile(filePath, errors))
+        if (FSGDynamicTextAssetCookUtils::ValidateDynamicTextAssetFile(
+            filePath, errors, EDataValidationUsecase::Manual))
         {
             passCount++;
         }

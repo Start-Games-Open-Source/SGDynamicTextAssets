@@ -19,10 +19,12 @@
 #include "Settings/SGDTASettings.h"
 #include "HAL/FileManager.h"
 #include "HAL/PlatformFileManager.h"
+#include "Misc/DataValidation.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
 #include "Core/SGDynamicTextAsset.h"
 #include "Core/SGDynamicTextAssetBundleData.h"
+#include "Utilities/SGDTAValidationBridge.h"
 
 bool FSGDynamicTextAssetCookUtils::CleanCookedDirectory()
 {
@@ -105,7 +107,12 @@ bool FSGDynamicTextAssetCookUtils::CleanCookedDirectory(const FString& OutputDir
 	return bAllDeleted;
 }
 
-bool FSGDynamicTextAssetCookUtils::ValidateDynamicTextAssetFile(const FString& FilePath, TArray<FString>& OutErrors)
+namespace
+{
+bool Internal_ValidateDynamicTextAssetFile(
+	const FString& FilePath,
+	TArray<FString>& OutErrors,
+	const EDataValidationUsecase* Usecase)
 {
 	OutErrors.Reset();
 
@@ -189,7 +196,10 @@ bool FSGDynamicTextAssetCookUtils::ValidateDynamicTextAssetFile(const FString& F
                 else
                 {
                     FSGDynamicTextAssetValidationResult validationResult;
-                    if (!tempObject->Native_ValidateDynamicTextAsset(validationResult))
+                    const bool bValidationPassed = Usecase == nullptr
+                        ? tempObject->Native_ValidateDynamicTextAsset(validationResult)
+                        : FSGDTAValidationBridge::Validate(tempObject.GetObject(), *Usecase, validationResult);
+                    if (!bValidationPassed)
                     {
                         OutErrors.Add(validationResult.ToFormattedString());
                     }
@@ -199,6 +209,20 @@ bool FSGDynamicTextAssetCookUtils::ValidateDynamicTextAssetFile(const FString& F
     }
 
 	return OutErrors.IsEmpty();
+}
+}
+
+bool FSGDynamicTextAssetCookUtils::ValidateDynamicTextAssetFile(const FString& FilePath, TArray<FString>& OutErrors)
+{
+	return Internal_ValidateDynamicTextAssetFile(FilePath, OutErrors, nullptr);
+}
+
+bool FSGDynamicTextAssetCookUtils::ValidateDynamicTextAssetFile(
+	const FString& FilePath,
+	TArray<FString>& OutErrors,
+	EDataValidationUsecase Usecase)
+{
+	return Internal_ValidateDynamicTextAssetFile(FilePath, OutErrors, &Usecase);
 }
 
 bool FSGDynamicTextAssetCookUtils::CookDynamicTextAssetFile(
@@ -293,11 +317,12 @@ bool FSGDynamicTextAssetCookUtils::CookDynamicTextAssetFile(
 	return true;
 }
 
-bool FSGDynamicTextAssetCookUtils::CookAllDynamicTextAssets(
+bool FSGDynamicTextAssetCookUtils::Internal_CookAllDynamicTextAssets(
 	const FString& OutputDirectory,
 	const FString& ClassFilter,
 	TArray<FString>& OutErrors,
-	bool bSkipPreClean)
+	bool bSkipPreClean,
+	const EDataValidationUsecase* Usecase)
 {
 	OutErrors.Reset();
 
@@ -328,15 +353,43 @@ bool FSGDynamicTextAssetCookUtils::CookAllDynamicTextAssets(
 		bCleanBeforeCook = USGDynamicTextAssetSettings::Get()->ShouldCleanCookedDirectoryBeforeCook();
 	}
 
-	return CookDynamicTextAssetFiles(rawFilePaths, OutputDirectory, OutErrors, bCleanBeforeCook, ClassFilter);
+	if (Usecase == nullptr)
+	{
+		return CookDynamicTextAssetFiles(rawFilePaths, OutputDirectory, OutErrors, bCleanBeforeCook, ClassFilter);
+	}
+
+	return CookDynamicTextAssetFiles(
+		rawFilePaths, OutputDirectory, OutErrors, bCleanBeforeCook, ClassFilter, *Usecase);
 }
 
-bool FSGDynamicTextAssetCookUtils::CookDynamicTextAssetFiles(
+bool FSGDynamicTextAssetCookUtils::CookAllDynamicTextAssets(
+	const FString& OutputDirectory,
+	const FString& ClassFilter,
+	TArray<FString>& OutErrors,
+	bool bSkipPreClean)
+{
+	return Internal_CookAllDynamicTextAssets(
+		OutputDirectory, ClassFilter, OutErrors, bSkipPreClean, nullptr);
+}
+
+bool FSGDynamicTextAssetCookUtils::CookAllDynamicTextAssets(
+	const FString& OutputDirectory,
+	const FString& ClassFilter,
+	TArray<FString>& OutErrors,
+	EDataValidationUsecase Usecase,
+	bool bSkipPreClean)
+{
+	return Internal_CookAllDynamicTextAssets(
+		OutputDirectory, ClassFilter, OutErrors, bSkipPreClean, &Usecase);
+}
+
+bool FSGDynamicTextAssetCookUtils::Internal_CookDynamicTextAssetFiles(
 	const TArray<FString>& SourceFiles,
 	const FString& OutputDirectory,
 	TArray<FString>& OutErrors,
 	bool bCleanBeforeCook,
-	const FString& ClassFilter)
+	const FString& ClassFilter,
+	const EDataValidationUsecase* Usecase)
 {
 	OutErrors.Reset();
 
@@ -347,7 +400,10 @@ bool FSGDynamicTextAssetCookUtils::CookDynamicTextAssetFiles(
 	for (const FString& filePath : SourceFiles)
 	{
 		TArray<FString> errors;
-		if (!ValidateDynamicTextAssetFile(filePath, errors))
+		const bool bFileValid = Usecase == nullptr
+			? FSGDynamicTextAssetCookUtils::ValidateDynamicTextAssetFile(filePath, errors)
+			: FSGDynamicTextAssetCookUtils::ValidateDynamicTextAssetFile(filePath, errors, *Usecase);
+		if (!bFileValid)
 		{
 			filesWithErrors++;
 
@@ -505,6 +561,29 @@ bool FSGDynamicTextAssetCookUtils::CookDynamicTextAssetFiles(
 
 	// Any recorded error, including an extender-bake failure, fails the cook
 	return OutErrors.IsEmpty();
+}
+
+bool FSGDynamicTextAssetCookUtils::CookDynamicTextAssetFiles(
+	const TArray<FString>& SourceFiles,
+	const FString& OutputDirectory,
+	TArray<FString>& OutErrors,
+	bool bCleanBeforeCook,
+	const FString& ClassFilter)
+{
+	return Internal_CookDynamicTextAssetFiles(
+		SourceFiles, OutputDirectory, OutErrors, bCleanBeforeCook, ClassFilter, nullptr);
+}
+
+bool FSGDynamicTextAssetCookUtils::CookDynamicTextAssetFiles(
+	const TArray<FString>& SourceFiles,
+	const FString& OutputDirectory,
+	TArray<FString>& OutErrors,
+	bool bCleanBeforeCook,
+	const FString& ClassFilter,
+	EDataValidationUsecase Usecase)
+{
+	return Internal_CookDynamicTextAssetFiles(
+		SourceFiles, OutputDirectory, OutErrors, bCleanBeforeCook, ClassFilter, &Usecase);
 }
 
 bool FSGDynamicTextAssetCookUtils::CopyTypeManifestsToCookedOutput(const FString& GeneratedDirectory, TArray<FString>& OutErrors)

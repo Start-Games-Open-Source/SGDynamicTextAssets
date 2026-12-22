@@ -31,6 +31,7 @@
 #include "Utilities/SGDTADefaultSCCBridge.h"
 #include "Management/SGDTASCCBridge.h"
 #include "Misc/ScopedSlowTask.h"
+#include "Misc/DataValidation.h"
 #include "Misc/MessageDialog.h"
 #include "ToolMenus.h"
 #include "Editor.h"
@@ -414,7 +415,8 @@ private:
         FString outputDirectory = FSGDynamicTextAssetCookUtils::GetCookedOutputRootPath();
         TArray<FString> errors;
 
-        bool bSuccess = FSGDynamicTextAssetCookUtils::CookAllDynamicTextAssets(outputDirectory, FString(), errors);
+        bool bSuccess = FSGDynamicTextAssetCookUtils::CookAllDynamicTextAssets(
+            outputDirectory, FString(), errors, EDataValidationUsecase::Commandlet);
 
         if (bSuccess)
         {

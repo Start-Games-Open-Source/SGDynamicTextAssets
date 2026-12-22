@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.4.0
+
+### Added
+
+- Added [engine data validation](Documentation/Core/Validation.md#when-validation-runs) for DTA saves, browser validation, cooks and changelist pre-submit, including `IsDataValid()` and enabled project validators. **Behavior change:** Project validators with catch-all `CanValidateAsset` rules now see transient DTAs. Engine errors now block DTA saves and fail cook validation. Addresses [issue #6](https://github.com/Start-Games-Open-Source/SGDynamicTextAssets/issues/6).
+
 ## 1.3.0
 
 ### Added

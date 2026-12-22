@@ -2,12 +2,65 @@
 
 #include "Core/SGDynamicTextAsset.h"
 
+#if WITH_EDITOR
+#include "Core/SGDTAValidationGuard.h"
+#include "Logging/TokenizedMessage.h"
+#include "Misc/DataValidation.h"
+#include "ProfilingDebugging/CpuProfilerTrace.h"
+#include "UObject/UObjectGlobals.h"
+#endif
+
 USGDynamicTextAsset::USGDynamicTextAsset()
 {
     // DynamicTextAssetId will be set by the subsystem when loading
     // UserFacingId will be populated from the serializer
     // Version will be populated from the serializer
 }
+
+#if WITH_EDITOR
+EDataValidationResult USGDynamicTextAsset::IsDataValid(FDataValidationContext& Context) const
+{
+    const EDataValidationResult superResult = Super::IsDataValid(Context);
+    const FSGDTAValidationGuard guard(*this);
+    if (guard.IsReentrant())
+    {
+        return superResult;
+    }
+
+    TRACE_CPUPROFILER_EVENT_SCOPE(USGDynamicTextAsset::IsDataValid);
+
+    FSGDynamicTextAssetValidationResult validation;
+    const bool bPassed = Native_ValidateDynamicTextAsset(validation);
+
+    const auto formatMessage = [](const FSGDynamicTextAssetValidationEntry& Entry)
+    {
+        if (Entry.PropertyPath.IsEmpty())
+        {
+            return Entry.Message;
+        }
+
+        return FText::Format(INVTEXT("{0} (Property: {1})"), Entry.Message, FText::AsCultureInvariant(Entry.PropertyPath));
+    };
+
+    for (const FSGDynamicTextAssetValidationEntry& entry : validation.Errors)
+    {
+        Context.AddError(formatMessage(entry));
+    }
+    for (const FSGDynamicTextAssetValidationEntry& entry : validation.Warnings)
+    {
+        Context.AddWarning(formatMessage(entry));
+    }
+    for (const FSGDynamicTextAssetValidationEntry& entry : validation.Infos)
+    {
+        Context.AddMessage(EMessageSeverity::Info, formatMessage(entry));
+    }
+
+    const EDataValidationResult pluginResult = bPassed && validation.IsValid()
+        ? EDataValidationResult::Valid
+        : EDataValidationResult::Invalid;
+    return CombineDataValidationResults(superResult, pluginResult);
+}
+#endif
 
 const FSGDynamicTextAssetId& USGDynamicTextAsset::GetDynamicTextAssetId() const
 {

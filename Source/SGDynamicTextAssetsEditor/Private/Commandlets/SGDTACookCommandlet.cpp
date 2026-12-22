@@ -8,6 +8,7 @@
 #include "Management/SGDynamicTextAssetFileInfo.h"
 #include "Utilities/SGDTACookUtils.h"
 #include "Misc/Paths.h"
+#include "Misc/DataValidation.h"
 
 USGDynamicTextAssetCookCommandlet::USGDynamicTextAssetCookCommandlet()
 {
@@ -166,7 +167,8 @@ int32 USGDynamicTextAssetCookCommandlet::Main(const FString& Params)
 		for (const FString& filePath : jsonFilePaths)
 		{
 			TArray<FString> errors;
-			bool bValid = FSGDynamicTextAssetCookUtils::ValidateDynamicTextAssetFile(filePath, errors);
+			bool bValid = FSGDynamicTextAssetCookUtils::ValidateDynamicTextAssetFile(
+				filePath, errors, EDataValidationUsecase::Commandlet);
 
 			if (!bValid)
 			{
@@ -193,7 +195,8 @@ int32 USGDynamicTextAssetCookCommandlet::Main(const FString& Params)
 
 	// Cook mode: use shared utility to cook all dynamic text assets
 	TArray<FString> errors;
-	bool bSuccess = FSGDynamicTextAssetCookUtils::CookAllDynamicTextAssets(outputDirectory, classFilter, errors, bNoClean);
+	bool bSuccess = FSGDynamicTextAssetCookUtils::CookAllDynamicTextAssets(
+		outputDirectory, classFilter, errors, EDataValidationUsecase::Commandlet, bNoClean);
 
 	if (!bSuccess)
 	{

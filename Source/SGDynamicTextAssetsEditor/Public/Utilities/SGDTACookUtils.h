@@ -8,6 +8,7 @@
 #include "UObject/CookEnums.h"
 
 class FSGDynamicTextAssetCookManifest;
+enum class EDataValidationUsecase : uint8;
 
 /**
  * Static utility class for cooking dynamic text asset files.
@@ -67,6 +68,19 @@ public:
 	static bool ValidateDynamicTextAssetFile(const FString& FilePath, TArray<FString>& OutErrors);
 
 	/**
+	 * Validates a single .dta.json file and its transient object using the specified engine validation usecase.
+	 *
+	 * @param FilePath Absolute path to the .dta.json file
+	 * @param OutErrors Output array of error messages (empty if valid)
+	 * @param Usecase Engine validation usecase for the authoring trigger
+	 * @return True if validation passed (no errors)
+	 */
+	static bool ValidateDynamicTextAssetFile(
+		const FString& FilePath,
+		TArray<FString>& OutErrors,
+		EDataValidationUsecase Usecase);
+
+	/**
 	 * Cooks a single .dta.json file to flat ID-named binary format.
 	 * Extracts file information (ID, ClassName, UserFacingId) from the JSON,
 	 * converts to compressed binary, writes {Id}.dta.bin to OutputDirectory,
@@ -112,6 +126,23 @@ public:
 		bool bSkipPreClean = false);
 
 	/**
+	 * Cooks all selected files after validating each with the specified engine usecase.
+	 *
+	 * @param OutputDirectory Absolute path to the output directory
+	 * @param ClassFilter If non-empty, only re-cook this exact class
+	 * @param OutErrors Output array of error messages from validation and cook failures
+	 * @param Usecase Engine validation usecase for the authoring trigger
+	 * @param bSkipPreClean If true, skips pre-cook directory cleaning regardless of settings
+	 * @return True if the cook finished with no errors; false whenever OutErrors is non-empty
+	 */
+	static bool CookAllDynamicTextAssets(
+		const FString& OutputDirectory,
+		const FString& ClassFilter,
+		TArray<FString>& OutErrors,
+		EDataValidationUsecase Usecase,
+		bool bSkipPreClean = false);
+
+	/**
 	 * Validates, cleans and cooks an explicit list of source files into OutputDirectory.
 	 *
 	 * Order: validate every file first; on any validation failure, log an Error and return false
@@ -142,6 +173,25 @@ public:
 		TArray<FString>& OutErrors,
 		bool bCleanBeforeCook,
 		const FString& ClassFilter = FString());
+
+	/**
+	 * Validates, cleans and cooks an explicit list of source files with an engine validation usecase.
+	 *
+	 * @param SourceFiles Absolute paths of the source DTA files to cook
+	 * @param OutputDirectory Absolute path to the output directory
+	 * @param OutErrors Output array of error messages; each validation error is prefixed with the file path
+	 * @param bCleanBeforeCook If true, cleans OutputDirectory after validation passes
+	 * @param ClassFilter If non-empty, the class SourceFiles were collected for
+	 * @param Usecase Engine validation usecase for the authoring trigger
+	 * @return True if the cook finished with no errors; false whenever OutErrors is non-empty
+	 */
+	static bool CookDynamicTextAssetFiles(
+		const TArray<FString>& SourceFiles,
+		const FString& OutputDirectory,
+		TArray<FString>& OutErrors,
+		bool bCleanBeforeCook,
+		const FString& ClassFilter,
+		EDataValidationUsecase Usecase);
 
 	/**
 	 * Copies the type manifest of every registered root class to GeneratedDirectory/_TypeManifests/{RootTypeId}.json,
@@ -284,6 +334,21 @@ private:
 	 * @param OutPackageNames Set to collect unique package names into
 	 */
 	static void GatherSoftReferencesFromProperty(const FProperty* Property, const void* ContainerPtr, TSet<FName>& OutPackageNames);
+
+	static bool Internal_CookAllDynamicTextAssets(
+		const FString& OutputDirectory,
+		const FString& ClassFilter,
+		TArray<FString>& OutErrors,
+		bool bSkipPreClean,
+		const EDataValidationUsecase* Usecase);
+
+	static bool Internal_CookDynamicTextAssetFiles(
+		const TArray<FString>& SourceFiles,
+		const FString& OutputDirectory,
+		TArray<FString>& OutErrors,
+		bool bCleanBeforeCook,
+		const FString& ClassFilter,
+		const EDataValidationUsecase* Usecase);
 
 	/**
 	 * Returns true if no cooked files may be deleted from Directory: it equals, contains or is inside the DTA source root

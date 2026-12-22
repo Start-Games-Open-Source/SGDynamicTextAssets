@@ -4,7 +4,7 @@
 
 ## Overview
 
-The validation system checks dynamic text assets for correctness and reports issues at three severity levels. Validation runs in the editor when saving, can be triggered via commandlet for CI/CD, and results are accessible from Blueprints.
+Use `ValidateDynamicTextAsset()` for rules that should also run on load. For editor-only rules, override [IsDataValid](#isdatavalid) or write a [project editor validator](#project-editor-validators). Saves, browser validation, cook validation and changelist pre-submit combine plugin and engine findings in one validation result. You can inspect results from [Blueprints](#blueprint-access).
 
 ## Severity Levels
 
@@ -21,7 +21,7 @@ enum class ESGValidationSeverity : uint8
 };
 ```
 
-Only **Error** entries cause validation to fail. Warnings and Info entries are reported but do not block operations.
+Only **Error** entries cause validation to fail. Warnings can prompt for confirmation on save. A file with only warnings or info passes; the browser and cook do not list those findings for passing files.
 
 ## FSGDynamicTextAssetValidationEntry
 
@@ -158,17 +158,110 @@ bool UWeaponData::ValidateDynamicTextAsset_Implementation(FSGDynamicTextAssetVal
 
 ### Validation Flow
 
-`Native_ValidateDynamicTextAsset()` is the entry point called by the system. It:
+At the authoring triggers below, `FSGDTAValidationBridge::Validate` runs these checks in order on a loaded DTA:
 
-1. Runs built-in checks (GUID validity, UserFacingId non-empty, Version validity).
-2. Calls the `ValidateDynamicTextAsset()` BlueprintNativeEvent for custom rules.
-3. Returns `true` if no error-severity entries were produced.
+1. **Plugin checks.** The bridge calls the provider's `Native_ValidateDynamicTextAsset()`. For `USGDynamicTextAsset`, the built-in checks cover the ID, non-empty `UserFacingId`, version and soft references. **If any built-in check fails, the custom `ValidateDynamicTextAsset()` event is skipped.** Otherwise the event runs. Add errors to `OutResult` to fail a custom rule; the base implementation checks the entries, not the event's return value.
+2. **Object checks.** Even if plugin validation failed, the bridge calls the object's `IsDataValid()` with the trigger's usecase.
+3. **Project checks.** Even if `IsDataValid()` returned `Invalid`, the bridge calls `ValidateLoadedAsset()` on each enabled editor validator, which can accept or decline the object. The object and validators share one `FDataValidationContext`.
+
+File-based checks must first read the file, validate its structure and metadata, resolve its class and deserialize a temporary object. A failure there can stop validation before any object checks run.
+
+### Reading Engine Findings
+
+For each stage, the bridge copies only new context issues into `FSGDynamicTextAssetValidationResult`. Look at `PropertyPath` to identify the source: `EngineValidation/IsDataValid` or `EngineValidation/<validator class>`. Tokenized messages become text via `ToText()`, including any validator-name suffix.
+
+| Engine severity | Plugin severity |
+|-----------------|-----------------|
+| `Error` | `Error` |
+| `Warning`, `PerformanceWarning` | `Warning` |
+| `Info` | `Info` |
+
+An engine stage that returns `Invalid` without adding an error gets an error at that stage's path. `NotValidated` with no issues adds nothing. A provider that returns `false` without an error gets one at `PluginValidation/Provider`. Engine errors block the affected save and fail cook validation just like plugin errors.
 
 ## When Validation Runs
 
-- **Editor save**: Validation runs before writing to disk. Errors prevent the save.
-- **Cook commandlet**: The `-validate` flag runs validation on all (or filtered) dynamic text assets without producing binary output.
-- **Manual**: Call `Native_ValidateDynamicTextAsset()` on any dynamic text asset instance at any time.
+Read `Context.GetValidationUsecase()` in engine checks to distinguish these `EDataValidationUsecase` values. Each row runs plugin and engine validation.
+
+| Trigger | Usecase | What gets checked |
+|---------|---------|-------------------|
+| Single DTA editor Save | `Save` | The edited object before writing. |
+| [Property Matrix](../Editor/DynamicTextAssetBrowser.md#property-matrix) Save All or Save Selected | `Save` | Each dirty row being saved. Invalid rows stay dirty; other rows can still save. |
+| Editor close or shutdown save prompt | `Save` | Checked pending edits are pre-validated. Passing edits are written without a second validation pass. |
+| DTA browser [Validate or Validate All](../Editor/DynamicTextAssetBrowser.md#validate-all) | `Manual` | Selected files or all discovered files on disk, not unsaved edits. Refresh does not validate. |
+| [Cook commandlet](../Reference/Commandlets.md#cook-commandlet) with `-validate` | `Commandlet` | All files or the `-class` selection, without binary output. |
+| Cook commandlet in cook mode or automatic DTA cook | `Commandlet` | The source files for that cook. A validation failure aborts the DTA cook before cleaning or writing output. |
+| Changelist pre-submit | `PreSubmit` | Modified files with supported DTA extensions. |
+
+**Loads are plugin-only.** Subsystem and editor cache loads call `Native_ValidateDynamicTextAsset()` directly. Calling it yourself does not invoke engine validation either. In editor tools, use `FSGDTAValidationBridge::Validate` for an object or the `ValidateDynamicTextAssetFile` overload with a usecase for a file. The older file, cook and write preparation overloads without a usecase retain plugin-only validation.
+
+**Loose files are not Asset Registry assets.** Unreal's Content Browser Validate, validate-on-save and `-run=DataValidation` do not discover them. `-run=SGDynamicTextAssetValidation` checks broken references, not individual DTA rules. For a CI check of the DTAs themselves, use `-run=SGDynamicTextAssetCook -validate`.
+
+### Changelist Pre-Submit
+
+`USGDynamicTextAssetChangelistValidator` runs only for `PreSubmit` on the exact `UDataValidationChangelist` class. It looks for supported DTA extensions in `ModifiedFiles`, ignoring `DeletedFiles` and unrelated extensions. Matching is by extension, not by content root. Relative paths resolve from the project directory.
+
+The validator checks every matching file before reporting failures by project-relative path. A later valid file cannot erase an earlier failure. A changelist with no candidates is declined; if the candidates disappear after acceptance, it passes.
+
+This requires a source-control workflow that invokes Unreal's changelist pre-submit validation. The UE 5.6 Git provider's Submit Content dialog does not run it. Even in a supported workflow, Unreal can stop before calling validators if the changelist's own `IsDataValid()` returns `Invalid`.
+
+## IsDataValid
+
+Always call `Super::IsDataValid(Context)`. The base `USGDynamicTextAsset::IsDataValid` is the reverse adapter: it calls its parent, runs plugin validation and reports errors, warnings and info with any property paths. It combines the parent's result with `Valid` for a plugin pass or `Invalid` for a failure. A direct call does not enumerate editor validators. A provider that does not derive from `USGDynamicTextAsset` participates in the bridge but does not inherit this adapter.
+
+For example, make the empty display name warning above a blocking error at pre-submit. Declare the override in the public section of `UWeaponData`:
+
+```cpp
+#if WITH_EDITOR
+// USGDynamicTextAsset overrides
+virtual EDataValidationResult IsDataValid(FDataValidationContext& Context) const override;
+// ~USGDynamicTextAsset overrides
+#endif
+```
+
+In `WeaponData.cpp`, preserve any inherited failure even when the new rule passes:
+
+```cpp
+#if WITH_EDITOR
+#include "Misc/DataValidation.h"
+#include "UObject/UObjectGlobals.h"
+
+EDataValidationResult UWeaponData::IsDataValid(FDataValidationContext& Context) const
+{
+    const EDataValidationResult superResult = Super::IsDataValid(Context);
+    EDataValidationResult result = EDataValidationResult::Valid;
+    if (Context.GetValidationUsecase() == EDataValidationUsecase::PreSubmit && DisplayName.IsEmpty())
+    {
+        Context.AddError(INVTEXT("Set DisplayName before submitting this weapon."));
+        result = EDataValidationResult::Invalid;
+    }
+    return CombineDataValidationResults(superResult, result);
+}
+#endif
+```
+
+Do not call `Native_ValidateDynamicTextAsset()` again in the override. During the bridge's engine checks, a thread-local `FSGDTAValidationGuard` tells the base adapter to return only its parent's result for the same object. This prevents duplicate plugin findings, including when a validator calls back into `IsDataValid()`. Other objects still validate normally.
+
+**Instanced sub-objects:** The owning DTA decides which children to validate. Call each relevant child's `IsDataValid(Context)` through a const pointer and combine its result with yours. The bridge does not recurse into children to run engine checks. The built-in soft-reference walker still inspects instanced properties.
+
+## Project Editor Validators
+
+In a `UEditorValidatorBase` subclass, check the loaded object in `CanValidateAsset_Implementation`. For a DTA-only rule, include `Core/ISGDynamicTextAssetProvider.h` and use:
+
+```cpp
+return InObject != nullptr && InObject->Implements<USGDynamicTextAssetProvider>();
+```
+
+This also finds providers outside the `USGDynamicTextAsset` hierarchy. For accepted objects, implement `ValidateLoadedAsset_Implementation`, report the outcome with `AssetFails` or `AssetPasses` and return `GetValidationResult()`.
+
+File validation creates transient objects in `/Engine/Transient` with generated names. Use the provider's ID for identity and `UserFacingId` for naming rules, not the package path or object name. If a naming or folder rule is only for assets saved in packages, decline DTAs explicitly rather than accepting every object.
+
+If a catch-all validator misfires, narrow its eligibility or use DataValidation's per-validator `bIsConfigDisabled` setting. Disabling it affects that validator for other assets too. There is no DTA-specific exclusion list or global engine-validation switch.
+
+### Validator Availability
+
+The bridge waits for an in-progress Asset Registry scan and rechecks the registry before enumerating validators. This can delay interactive validation, and running project validators for every file can add cook time. A completed scan does not guarantee that every native or Blueprint validator has registered yet.
+
+If `GEditor`, `UEditorValidatorSubsystem` or the Asset Registry is unavailable, or the registry is still loading after the wait, the bridge logs **Skipping project validators** with the reason. Plugin checks and direct `IsDataValid()` still run. Check for this warning in commandlet logs before assuming a passing run covered project validators.
 
 ## Hard Reference Prevention
 
