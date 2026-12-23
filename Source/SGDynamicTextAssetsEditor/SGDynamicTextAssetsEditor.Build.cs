@@ -27,6 +27,7 @@ public class SGDynamicTextAssetsEditor : ModuleRules
             "EditorStyle",
             "EditorSubsystem",
             "AssetRegistry",
+            "DataValidation",
             "AssetTools",
             "SourceControl",
             "SourceControlWindows",

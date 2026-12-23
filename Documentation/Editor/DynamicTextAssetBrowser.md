@@ -69,7 +69,7 @@ The tile tooltip adds two lines below the base asset information when they apply
 | Button | Action |
 |--------|--------|
 | **New** | Opens the Create Dialog to make a new dynamic text asset |
-| **Refresh** | Rescans the file system and updates the display |
+| **Refresh** | Refreshes the type tree, tiles and source-control state. Does not validate files. |
 | **Reference Viewer** | Opens the [Reference Viewer](ReferenceViewer.md) for the selected asset |
 | **Edit in Property Matrix** | Opens the selected DTAs together in one matrix. Currently enabled for one or more selected DTAs. Use the context menu to open a single DTA. |
 | **Show in Explorer** | Opens the file's location in the OS file browser |
@@ -80,14 +80,11 @@ The tile tooltip adds two lines below the base asset information when they apply
 
 ### Validate All
 
-The Validate All button (icon-only, right side of toolbar) runs validation across the entire project:
+Use the **Validate All** icon on the right of the toolbar to check all files found by `FSGDynamicTextAssetFileManager::FindAllDynamicTextAssetFiles()`. To check just a selection, right-click it and choose **Validate**. Both actions read **files on disk**, not pending editor or Property Matrix edits.
 
-1. Collects all dynamic text asset files via `FSGDynamicTextAssetFileManager::FindAllDynamicTextAssetFiles()`
-2. Runs `FSGDynamicTextAssetCookUtils::ValidateDynamicTextAssetFile()` on each file
-3. Shows a notification with pass/fail counts
-4. On failures, the notification includes an "Open Output Log" hyperlink to view detailed error messages
-5. The notification auto-expires after 5 seconds
-6. A summary is also logged to the Output Log: `"Validation complete: X passed, Y failed"`
+Both call `FSGDynamicTextAssetCookUtils::ValidateDynamicTextAssetFile()` with `EDataValidationUsecase::Manual`. After deserialization, [plugin checks, IsDataValid and enabled project validators](../Core/Validation.md#validation-flow) run. The browser may wait for the Asset Registry. If project validators are unavailable, the bridge [logs why](../Core/Validation.md#validator-availability) and retains plugin and direct `IsDataValid()` results.
+
+Engine or plugin errors fail the file. Warnings alone pass and are not listed for passing files. The result notification expires after five seconds. On failure, select **Open Output Log** for per-file details and the summary `Validation complete: X passed, Y failed`.
 
 ## Context Menu
 
@@ -98,7 +95,7 @@ Right-click an item in the asset grid for additional operations:
 - **Duplicate**: Opens a dialog to enter a new UserFacingId for the copy
 - **Rename**: Opens a dialog to enter a new UserFacingId (GUID stays the same)
 - **Delete**: Removes the file with a confirmation prompt
-- **Validate**: Runs validation on the selected asset(s)
+- **Validate**: Runs the same [manual validation](#validate-all) as Validate All, limited to the selected files
 - **Show in Reference Viewer**: Opens the Reference Viewer for this asset
 - **Copy ID**: Copies the `FSGDynamicTextAssetId` string to the clipboard
 - **Show in Explorer**: Opens the containing folder
@@ -233,7 +230,7 @@ Select one or more rows and use **Open Selected** (Edit icon) on the matrix tool
 
 Use **Save All** to save every dirty DTA, **Save Selected** for dirty selected rows, **Revert Selected** to reload dirty selected rows from disk, or **Revert All** to reload every dirty row. Revert confirms the number of files and discards their unsaved edits. A matrix and any single editor open on the same DTA share one in-memory object, so edits, dirty state, save and revert remain consistent.
 
-Save All prepares every dirty file before writing. Errors skip only the affected file and leave it dirty. If validation warnings exist, one dialog groups them by file:
+Save All prepares every dirty file before writing. Both Save All and Save Selected run [plugin and engine validation](../Core/Validation.md#when-validation-runs) on the edits with the `Save` usecase. Errors skip only the affected file and leave it dirty. If validation warnings exist, one dialog groups them by file:
 
 - **Save All** writes eligible files, including those with warnings.
 - **Save Without Warned Files** writes files without warnings and leaves warned files dirty.

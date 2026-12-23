@@ -1,7 +1,7 @@
 {
   "FileVersion": 3,
-  "Version": 2,
-  "VersionName": "1.3.0",
+  "Version": 3,
+  "VersionName": "1.4.0",
   "FriendlyName": "SG Dynamic Text Assets",
   "Description": "Dynamic text asset configuration system for static game data using text assets. Provides external file storage similar to Primary Data Assets with runtime loading, editor tooling, and server integration.",
   "Category": "Start Games",
@@ -14,6 +14,12 @@
   "IsBetaVersion": false,
   "IsExperimentalVersion": false,
   "Installed": false,
+  "Plugins": [
+    {
+      "Name": "DataValidation",
+      "Enabled": true
+    }
+  ],
   "Modules": [
     {
       "Name": "SGDynamicTextAssetsRuntime",

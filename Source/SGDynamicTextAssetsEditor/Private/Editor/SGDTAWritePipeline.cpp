@@ -10,6 +10,8 @@
 #include "Serialization/SGDTASerializer.h"
 #include "SGDTAEditorLogs.h"
 #include "UObject/UObjectBaseUtility.h"
+#include "Misc/DataValidation.h"
+#include "Utilities/SGDTAValidationBridge.h"
 #include "Utilities/SGDTASourceControl.h"
 
 FSGDTABatchWriteDecision FSGDynamicTextAssetWritePipeline::SelectBatchWrites(
@@ -120,9 +122,24 @@ FSGDTAPreparedWrite FSGDynamicTextAssetWritePipeline::Prepare(const FString& Fil
     return PrepareWithTargetState(FilePath, EditedAsset, LoadedFileFormatVersion, Policy, targetState);
 }
 
-FSGDTAPreparedWrite FSGDynamicTextAssetWritePipeline::PrepareWithTargetState(const FString& FilePath, UObject* EditedAsset,
+FSGDTAPreparedWrite FSGDynamicTextAssetWritePipeline::Prepare(const FString& FilePath, UObject* EditedAsset,
     const FSGDynamicTextAssetVersion& LoadedFileFormatVersion, const FSGDTAWritePolicy& Policy,
-    const FSGDTAWriteTargetState& TargetState)
+    EDataValidationUsecase Usecase)
+{
+    FSGDTAWriteTargetState targetState;
+    if (!FilePath.IsEmpty() && Cast<ISGDynamicTextAssetProvider>(EditedAsset))
+    {
+        targetState = GatherWriteTargetState(FilePath);
+    }
+
+    return PrepareWithTargetState(FilePath, EditedAsset, LoadedFileFormatVersion, Policy, targetState, Usecase);
+}
+
+namespace
+{
+FSGDTAPreparedWrite Internal_PrepareWithTargetState(const FString& FilePath, UObject* EditedAsset,
+    const FSGDynamicTextAssetVersion& LoadedFileFormatVersion, const FSGDTAWritePolicy& Policy,
+    const FSGDTAWriteTargetState& TargetState, const EDataValidationUsecase* Usecase)
 {
     FSGDTAPreparedWrite prepared;
     prepared.FilePath = FilePath;
@@ -172,7 +189,10 @@ FSGDTAPreparedWrite FSGDynamicTextAssetWritePipeline::PrepareWithTargetState(con
 
     if (!Policy.bSkipValidation)
     {
-        if (!provider->Native_ValidateDynamicTextAsset(prepared.Validation))
+        const bool bValidationPassed = Usecase == nullptr
+            ? provider->Native_ValidateDynamicTextAsset(prepared.Validation)
+            : FSGDTAValidationBridge::Validate(EditedAsset, *Usecase, prepared.Validation);
+        if (!bValidationPassed)
         {
             for (const FSGDynamicTextAssetValidationEntry& error : prepared.Validation.Errors)
             {
@@ -257,6 +277,23 @@ FSGDTAPreparedWrite FSGDynamicTextAssetWritePipeline::PrepareWithTargetState(con
     prepared.FormatVersionAfterWrite = currentFormatVersion;
     prepared.Outcome = ESGDTAPrepareOutcome::Ready;
     return prepared;
+}
+}
+
+FSGDTAPreparedWrite FSGDynamicTextAssetWritePipeline::PrepareWithTargetState(const FString& FilePath, UObject* EditedAsset,
+    const FSGDynamicTextAssetVersion& LoadedFileFormatVersion, const FSGDTAWritePolicy& Policy,
+    const FSGDTAWriteTargetState& TargetState)
+{
+    return Internal_PrepareWithTargetState(
+        FilePath, EditedAsset, LoadedFileFormatVersion, Policy, TargetState, nullptr);
+}
+
+FSGDTAPreparedWrite FSGDynamicTextAssetWritePipeline::PrepareWithTargetState(const FString& FilePath, UObject* EditedAsset,
+    const FSGDynamicTextAssetVersion& LoadedFileFormatVersion, const FSGDTAWritePolicy& Policy,
+    const FSGDTAWriteTargetState& TargetState, EDataValidationUsecase Usecase)
+{
+    return Internal_PrepareWithTargetState(
+        FilePath, EditedAsset, LoadedFileFormatVersion, Policy, TargetState, &Usecase);
 }
 
 FSGDTACommitResult FSGDynamicTextAssetWritePipeline::Commit(const FSGDTAPreparedWrite& Prepared, const FSGDTAWritePolicy& Policy)

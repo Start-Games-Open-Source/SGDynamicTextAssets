@@ -30,6 +30,8 @@ Source/SGDynamicTextAssetsTests/Private/Tests/
   SGDTAYamlUnitTest.h                # Base test class for YAML serializer tests
   SGDTAVersionTests.cpp
   SGDTAValidationResultTests.cpp
+  SGDTADataValidationTests.cpp
+  SGDTADataValidationTestTypes.h     # Test DTA and editor validator
   SGDTARefTests.cpp
   SGDTAJsonSerializerTests.cpp
   SGDTABinarySerializerTests.cpp
@@ -93,6 +95,22 @@ Construction, `ParseString`, `ToString`, comparison operators, `IsCompatibleWith
 ### SGDynamicTextAssetValidationResultTests
 
 Entry routing by severity, `AddError`/`AddWarning`/`AddInfo`, `HasErrors`/`HasWarnings`/`HasInfos`, `IsEmpty`, `IsValid`, `GetTotalCount`, `Append`, `Reset`, `ToFormattedString`.
+
+### SGDTADataValidationTests
+
+`Plugins.StartGames.SGDynamicTextAssets.Editor.DataValidation` contains seven tests for [engine data validation](../Core/Validation.md#validation-flow):
+
+| Test | Coverage |
+|------|----------|
+| `Bridge.SeverityMapping` | Engine severities, issue origin, `Invalid` without an error and `NotValidated` without issues. |
+| `Bridge.ProjectValidatorBlocks` | A native test validator fails or passes the test DTA and declines another DTA class. |
+| `Bridge.FallbackWithoutSubsystem` | A missing validator subsystem logs a warning and preserves the direct `IsDataValid()` error. |
+| `ReverseAdapter.ReportsPluginValidation` | Direct `IsDataValid()` reports a plugin failure and accepts a valid DTA. |
+| `ReverseAdapter.GuardPreventsDuplicates` | A plugin error appears once alongside an independent engine error. |
+| `Usecase.PerTrigger` | In-memory write preparation passes `Save`; file validation passes `Manual` and `Commandlet`. |
+| `Changelist.PreSubmit` | A hand-built changelist passes `PreSubmit` to each modified DTA, retains an earlier failure after a valid file, ignores deleted and non-DTA files, and passes with only valid DTAs. |
+
+Only the last two tests create temporary files. The changelist test calls the plugin validator directly, not a live source-control provider or the submit UI. The test validator declines all objects by default. `Bridge.ProjectValidatorBlocks`, `Usecase.PerTrigger` and `Changelist.PreSubmit` use the production bridge, which enumerates **all enabled validators**. Project rules that accept transient DTAs can affect these tests. See [Project Editor Validators](../Core/Validation.md#project-editor-validators).
 
 ### SGDynamicTextAssetRefTests
 
@@ -174,7 +192,7 @@ Null server interface no-op behavior, all interface methods return expected defa
 
 - **Test class naming**: `FClassName_FunctionName_ExpectedBehavior`
 - **Test path**: `Plugins.StartGames.SGDynamicTextAssets.Module.Class.Function`
-- **Guard**: All tests wrapped in `#if WITH_AUTOMATION_WORKER` / `#endif`
+- **Guard**: `Editor.DataValidation` uses `#if WITH_DEV_AUTOMATION_TESTS`; other suites may use `#if WITH_AUTOMATION_WORKER`.
 - **Test flags**: `EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter`
 
 [Back to Table of Contents](../TableOfContents.md)

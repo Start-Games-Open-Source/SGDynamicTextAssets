@@ -54,6 +54,13 @@ public:
 
     USGDynamicTextAsset();
 
+#if WITH_EDITOR
+    // UObject overrides
+    /** Reports plugin validation to engine callers. Subclasses must call Super to retain these checks. */
+    virtual EDataValidationResult IsDataValid(FDataValidationContext& Context) const override;
+    // ~UObject overrides
+#endif
+
     // ISGDynamicTextAssetProvider interface
     UFUNCTION(BlueprintPure, Category = "Dynamic Text Asset")
     virtual const FSGDynamicTextAssetId& GetDynamicTextAssetId() const override;

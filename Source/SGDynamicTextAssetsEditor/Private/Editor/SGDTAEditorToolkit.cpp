@@ -37,6 +37,7 @@
 #include "Management/SGDynamicTextAssetRegistry.h"
 #include "Misc/App.h"
 #include "Misc/CoreDelegates.h"
+#include "Misc/DataValidation.h"
 #include "Misc/ITransaction.h"
 #include "Misc/MessageDialog.h"
 #include "Misc/Paths.h"
@@ -53,6 +54,7 @@
 #include "Styling/AppStyle.h"
 #include "UObject/Package.h"
 #include "Utilities/SGDTASCCStatusCache.h"
+#include "Utilities/SGDTAValidationBridge.h"
 #include "Utilities/SGDTASourceControl.h"
 #include "Utilities/SGDTAEditorStatics.h"
 #include "Widgets/Notifications/SNotificationList.h"
@@ -1098,7 +1100,7 @@ static bool WriteEditedAsset(const FString& FilePath, UObject* EditedDynamicText
     policy.bSkipValidation = bSkipValidation;
 
     const FSGDTAPreparedWrite prepared = FSGDynamicTextAssetWritePipeline::Prepare(
-        FilePath, EditedDynamicTextAsset, LoadedFileFormatVersion, policy);
+        FilePath, EditedDynamicTextAsset, LoadedFileFormatVersion, policy, EDataValidationUsecase::Save);
 
     if (prepared.Outcome == ESGDTAPrepareOutcome::SkippedValidationError)
     {
@@ -1384,7 +1386,8 @@ bool FSGDynamicTextAssetEditorToolkit::HandleCanCloseEditor()
                     continue;
                 }
                 FSGDynamicTextAssetValidationResult validationResult;
-                if (provider->Native_ValidateDynamicTextAsset(validationResult))
+                if (FSGDTAValidationBridge::Validate(
+                    object.Get(), EDataValidationUsecase::Save, validationResult))
                 {
                     validItems.Add(item);
                 }

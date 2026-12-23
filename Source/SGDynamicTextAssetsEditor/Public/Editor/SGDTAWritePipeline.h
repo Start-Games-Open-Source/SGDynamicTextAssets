@@ -8,6 +8,7 @@
 #include "Core/SGDynamicTextAssetVersion.h"
 
 class UObject;
+enum class EDataValidationUsecase : uint8;
 
 /** What the file system (and, later, the content roots) says about writing one file. */
 enum class ESGDTAWritePermission : uint8
@@ -248,6 +249,20 @@ public:
         const FSGDynamicTextAssetVersion& LoadedFileFormatVersion, const FSGDTAWritePolicy& Policy);
 
     /**
+     * Prepares an authoring write using the specified engine validation usecase.
+     *
+     * @param FilePath Absolute path the object will be written to
+     * @param EditedAsset The object to save (must implement ISGDynamicTextAssetProvider)
+     * @param LoadedFileFormatVersion The file format version the file had when it was loaded
+     * @param Policy Switches for this save
+     * @param Usecase Engine validation usecase for the authoring trigger
+     * @return The outcome plus the serialized text and validation result
+     */
+    static FSGDTAPreparedWrite Prepare(const FString& FilePath, UObject* EditedAsset,
+        const FSGDynamicTextAssetVersion& LoadedFileFormatVersion, const FSGDTAWritePolicy& Policy,
+        EDataValidationUsecase Usecase);
+
+    /**
      * The same rules as Prepare, with the disk state supplied by the caller. Touches no disk at all, so batch
      * rules and tests can run in memory.
      *
@@ -261,6 +276,21 @@ public:
     static FSGDTAPreparedWrite PrepareWithTargetState(const FString& FilePath, UObject* EditedAsset,
         const FSGDynamicTextAssetVersion& LoadedFileFormatVersion, const FSGDTAWritePolicy& Policy,
         const FSGDTAWriteTargetState& TargetState);
+
+    /**
+     * Prepares a write with supplied disk state and an explicit engine validation usecase.
+     *
+     * @param FilePath Absolute path the object will be written to
+     * @param EditedAsset The object to save (must implement ISGDynamicTextAssetProvider)
+     * @param LoadedFileFormatVersion The file format version the file had when it was loaded
+     * @param Policy Switches for this save
+     * @param TargetState What the disk says about the target file
+     * @param Usecase Engine validation usecase for the authoring trigger
+     * @return The outcome plus the serialized text and validation result
+     */
+    static FSGDTAPreparedWrite PrepareWithTargetState(const FString& FilePath, UObject* EditedAsset,
+        const FSGDynamicTextAssetVersion& LoadedFileFormatVersion, const FSGDTAWritePolicy& Policy,
+        const FSGDTAWriteTargetState& TargetState, EDataValidationUsecase Usecase);
 
     /**
      * Reads the file's stored id and asks the write-permission seam about it.

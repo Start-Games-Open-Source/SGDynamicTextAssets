@@ -10,7 +10,8 @@ Quick reference of all classes, structs, and enums in the SGDynamicTextAssets pl
 
 | Class | Base | File | Documentation | Description |
 |-------|------|------|---------------|-------------|
-| `USGDynamicTextAsset` | `UObject` | `SGDynamicTextAsset.h/.cpp` | [Dynamic Text Assets](../Core/DynamicTextAssets.md) | Abstract base class for all dynamic text assets |
+| `USGDynamicTextAsset` | `UObject` | `SGDynamicTextAsset.h/.cpp` | [Dynamic Text Assets](../Core/DynamicTextAssets.md), [IsDataValid](../Core/Validation.md#isdatavalid) | Abstract DTA base. Under `WITH_EDITOR`, `USGDynamicTextAsset::IsDataValid(FDataValidationContext&) const` reports plugin checks to engine callers. Overrides must call `Super`. |
+| `FSGDTAValidationGuard` | None | `Core/SGDTAValidationGuard.h/.cpp` | [IsDataValid](../Core/Validation.md#isdatavalid) | Editor-only, thread-local scope. `IsReentrant()` detects an enclosing guard for the same object so the reverse adapter does not repeat plugin checks. |
 | `USGDynamicTextAssetSubsystem` | `UGameInstanceSubsystem` | `SGDynamicTextAssetSubsystem.h/.cpp` | [Subsystem](../Runtime/Subsystem.md) | Runtime loading and caching of dynamic text assets |
 | `USGDynamicTextAssetRegistry` | `UEngineSubsystem` | `SGDynamicTextAssetRegistry.h/.cpp` | [Registry](../Runtime/Registry.md) | Singleton registry for dynamic text asset class registration |
 | `USGDynamicTextAssetServerCache` | `USaveGame` | `SGDTAServerCache.h/.cpp` | [Server Cache](../Server/ServerCache.md) | Persistent local cache of server-provided data |
@@ -124,7 +125,16 @@ Quick reference of all classes, structs, and enums in the SGDynamicTextAssets pl
 | Commandlet | File | Command | Documentation | Description |
 |------------|------|---------|---------------|-------------|
 | `USGDynamicTextAssetCookCommandlet` | `SGDTACookCommandlet.h/.cpp` | `-run=SGDynamicTextAssetCook` | [Commandlets](Commandlets.md) | Converts text files to binary for packaged builds |
-| `USGDynamicTextAssetValidationCommandlet` | `SGDTAValidationCommandlet.h/.cpp` | `-run=SGDynamicTextAssetValidation` | [Commandlets](Commandlets.md) | Validates all dynamic text asset files without cooking |
+| `USGDynamicTextAssetValidationCommandlet` | `SGDTAValidationCommandlet.h/.cpp` | `-run=SGDynamicTextAssetValidation` | [Commandlets](Commandlets.md#dta-validation) | Checks broken DTA references in Blueprints and DTA files. For per-DTA rules use `-run=SGDynamicTextAssetCook -validate`. |
+
+### Data Validation
+
+| Class | File | Documentation | Description |
+|-------|------|---------------|-------------|
+| `FSGDTAValidationBridge` | `Utilities/SGDTAValidationBridge.h/.cpp` | [Validation Flow](../Core/Validation.md#validation-flow) | `static bool Validate(UObject*, EDataValidationUsecase, FSGDynamicTextAssetValidationResult&)` resets the result, runs provider checks, `IsDataValid` and available enabled editor validators, and returns true if there are no errors. Requires an `ISGDynamicTextAssetProvider` object. |
+| `USGDynamicTextAssetChangelistValidator` | `Private/Validators/SGDynamicTextAssetChangelistValidator.h/.cpp` | [Changelist Pre-Submit](../Core/Validation.md#changelist-pre-submit) | Private `UEditorValidatorBase` subclass for modified DTA files in a `PreSubmit` changelist. Ignores deleted files and unsupported extensions. |
+
+The `EDataValidationUsecase` overloads of `FSGDynamicTextAssetWritePipeline::Prepare` and `PrepareWithTargetState` (`Editor/SGDTAWritePipeline.h`) and `FSGDynamicTextAssetCookUtils::ValidateDynamicTextAssetFile`, `CookAllDynamicTextAssets` and `CookDynamicTextAssetFiles` (`Utilities/SGDTACookUtils.h`) route validation through the bridge. Overloads without a usecase keep plugin-only validation.
 
 ### Utilities
 
