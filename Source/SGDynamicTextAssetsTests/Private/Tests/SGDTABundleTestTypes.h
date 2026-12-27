@@ -89,7 +89,26 @@ public:
 	UPROPERTY(Instanced)
 	TObjectPtr<USGDTABundleTestInstancedObject> InstancedObj = nullptr;
 
+	/** Map with decimal number keys and structs that contain a bundled soft reference. */
+	UPROPERTY()
+	TMap<float, FSGDTABundleTestStruct> FloatKeyStructs;
+
 	/** Plain primitive (no bundle relevance). */
 	UPROPERTY()
 	float TestFloat = 0.0f;
+};
+
+/**
+ * Bundle test asset with a map whose keys are soft references.
+ * A class of its own, so the extra property does not change the files of the tests that use the base class.
+ */
+UCLASS(NotBlueprintable, NotBlueprintType, MinimalAPI, Hidden, ClassGroup = "Start Games")
+class USGDTABundleTestMapKeyAsset : public USGDTABundleTestDynamicTextAsset
+{
+	GENERATED_BODY()
+public:
+
+	/** Map with soft reference keys and plain values. No bundle tag. */
+	UPROPERTY()
+	TMap<TSoftObjectPtr<UObject>, int32> MapKeyRefs;
 };

@@ -161,7 +161,7 @@ bool IsDirty() const;
 1. For each registered root class, loads its manifest from disk (or creates a new one)
 2. Walks all descendants via `GetDerivedClasses()` reflection
 3. Assigns new `FSGDynamicTextAssetTypeId` values to classes not yet in the manifest
-4. Saves the manifest if any changes were made
+4. Saves the manifest if any changes were made, in an editor session only (see [When Manifests Are Saved](#when-manifests-are-saved))
 5. Rebuilds the TypeId/Class lookup maps
 
 Source manifests are stored at `Content/_SGDynamicTextAssets/TypeManifests/{RootClassName}_TypeManifest.json`.
@@ -173,6 +173,31 @@ Source manifests are stored at `Content/_SGDynamicTextAssets/TypeManifests/{Root
 void SyncManifests();
 static FString GetRootClassManifestFilePath(const UClass* RootClass);
 ```
+
+### When Manifests Are Saved
+
+These rules hold for all source manifests under `Content/_SGDynamicTextAssets/`: the type manifests, the extender manifests and the project manifest.
+
+**Only an editor session saves them.** `FSGDTAManifestSavePolicy::CanSaveManifests()` is true in an editor session (`GIsEditor && !IsRunningCommandlet()`) and false in every other process: a cook or another commandlet, the editor program with `-game` or `-server`, and a Standalone Game window. These processes keep their changes in memory and create no folders. Each of them gives a class that is not in the saved type manifest a new TypeId, so after you add a DTA class, open the editor once and submit the changed type manifest before you cook.
+
+**A manifest file that cannot be used is never overwritten.** A file cannot be used when it exists, but one of these is true:
+
+- It cannot be read, or its JSON is broken, for example by a merge conflict.
+- Its schema is missing or wrong.
+- It has no list of entries or no version number.
+- A newer version of the plugin wrote it.
+
+The plugin logs one Error per file and session, with the full path and the reason. Until the file is repaired:
+
+- No save writes to the file.
+- The classes of a type manifest have no TypeId, and the classes of an extender manifest have no ClassId. They get no new ones, because new IDs would not match the files that are already saved.
+- A cook fails without changing its output if the file is a type manifest or an extender manifest.
+
+All other manifests work as usual. A missing file is not an error, because the plugin creates it.
+
+To fix it, repair the file or restore it from source control, then restart the editor. A file from a newer version of the plugin needs that version of the plugin.
+
+**A failed save loses no TypeIds.** When a type manifest cannot be written, for example because the file is read-only, one Error names the file and the classes whose TypeIds are not saved. The session keeps these TypeIds, and the next sync that can save writes them. Without such a sync, the next editor session gives the classes new TypeIds.
 
 ### LoadCookedManifests
 

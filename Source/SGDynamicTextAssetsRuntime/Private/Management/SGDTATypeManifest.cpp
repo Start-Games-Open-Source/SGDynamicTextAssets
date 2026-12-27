@@ -4,7 +4,9 @@
 
 #include "Dom/JsonObject.h"
 #include "Dom/JsonValue.h"
+#include "HAL/FileManager.h"
 #include "Misc/FileHelper.h"
+#include "Misc/Paths.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 #include "Serialization/JsonWriter.h"
@@ -48,12 +50,22 @@ FSGDynamicTextAssetTypeManifestEntry::FSGDynamicTextAssetTypeManifestEntry(
 bool FSGDynamicTextAssetTypeManifest::LoadFromFile(const FString& FilePath)
 {
 	Clear();
+	UnusableFilePath.Empty();
+
+	if (!IFileManager::Get().FileExists(*FilePath))
+	{
+		UE_LOG(LogSGDynamicTextAssetsRuntime, Warning,
+			TEXT("FSGDynamicTextAssetTypeManifest: Manifest not found at '%s'"), *FilePath);
+		return false;
+	}
+
+	// From here on the file exists, so a failure makes it unusable: a save would replace content that was not read
+	const FString fullPath = FPaths::ConvertRelativePathToFull(FilePath);
 
 	FString jsonString;
 	if (!FFileHelper::LoadFileToString(jsonString, *FilePath))
 	{
-		UE_LOG(LogSGDynamicTextAssetsRuntime, Warning,
-			TEXT("FSGDynamicTextAssetTypeManifest: Manifest not found at '%s'"), *FilePath);
+		MarkUnusable(fullPath, FString::Printf(TEXT("Failed to read manifest '%s'"), *fullPath));
 		return false;
 	}
 
@@ -62,8 +74,7 @@ bool FSGDynamicTextAssetTypeManifest::LoadFromFile(const FString& FilePath)
 
 	if (!FJsonSerializer::Deserialize(reader, rootObject) || !rootObject.IsValid())
 	{
-		UE_LOG(LogSGDynamicTextAssetsRuntime, Error,
-			TEXT("FSGDynamicTextAssetTypeManifest: Failed to parse manifest JSON from '%s'"), *FilePath);
+		MarkUnusable(fullPath, FString::Printf(TEXT("Failed to parse manifest JSON from '%s'"), *fullPath));
 		return false;
 	}
 
@@ -71,18 +82,22 @@ bool FSGDynamicTextAssetTypeManifest::LoadFromFile(const FString& FilePath)
 	FString schema;
 	if (!rootObject->TryGetStringField(KEY_SCHEMA, schema) || schema != VALUE_SCHEMA)
 	{
-		UE_LOG(LogSGDynamicTextAssetsRuntime, Error,
-			TEXT("FSGDynamicTextAssetTypeManifest: Invalid schema in manifest '%s'"), *FilePath);
+		MarkUnusable(fullPath, FString::Printf(TEXT("Invalid schema in manifest '%s'"), *fullPath));
 		return false;
 	}
 
 	// Validate version
 	int32 version = 0;
-	if (!rootObject->TryGetNumberField(KEY_VERSION, version) || version > MANIFEST_VERSION)
+	if (!rootObject->TryGetNumberField(KEY_VERSION, version))
 	{
-		UE_LOG(LogSGDynamicTextAssetsRuntime, Error,
-			TEXT("FSGDynamicTextAssetTypeManifest: Unsupported manifest version %d (max supported: %d)"),
-			version, MANIFEST_VERSION);
+		MarkUnusable(fullPath, FString::Printf(TEXT("No version number in manifest '%s'"), *fullPath));
+		return false;
+	}
+	if (version > MANIFEST_VERSION)
+	{
+		MarkUnusable(fullPath, FString::Printf(
+			TEXT("Unsupported manifest version %d (max supported: %d) in manifest '%s', which a newer version of the plugin wrote"),
+			version, MANIFEST_VERSION, *fullPath));
 		return false;
 	}
 
@@ -97,8 +112,7 @@ bool FSGDynamicTextAssetTypeManifest::LoadFromFile(const FString& FilePath)
 	const TArray<TSharedPtr<FJsonValue>>* typesArray = nullptr;
 	if (!rootObject->TryGetArrayField(KEY_TYPES, typesArray) || typesArray == nullptr)
 	{
-		UE_LOG(LogSGDynamicTextAssetsRuntime, Error,
-			TEXT("FSGDynamicTextAssetTypeManifest: No '%s' array in manifest '%s'"), *KEY_TYPES, *FilePath);
+		MarkUnusable(fullPath, FString::Printf(TEXT("No '%s' array in manifest '%s'"), *KEY_TYPES, *fullPath));
 		return false;
 	}
 
@@ -129,7 +143,7 @@ bool FSGDynamicTextAssetTypeManifest::LoadFromFile(const FString& FilePath)
 	return true;
 }
 
-bool FSGDynamicTextAssetTypeManifest::SaveToFile(const FString& FilePath) const
+bool FSGDynamicTextAssetTypeManifest::ToJsonString(FString& OutJsonString) const
 {
 	TSharedRef<FJsonObject> rootObject = MakeShared<FJsonObject>();
 	rootObject->SetStringField(KEY_SCHEMA, VALUE_SCHEMA);
@@ -151,8 +165,8 @@ bool FSGDynamicTextAssetTypeManifest::SaveToFile(const FString& FilePath) const
 
 	rootObject->SetArrayField(KEY_TYPES, typesArray);
 
-	FString outputString;
-	TSharedRef<TJsonWriter<>> writer = TJsonWriterFactory<>::Create(&outputString);
+	OutJsonString.Reset();
+	TSharedRef<TJsonWriter<>> writer = TJsonWriterFactory<>::Create(&OutJsonString);
 
 	if (!FJsonSerializer::Serialize(rootObject, writer))
 	{
@@ -161,16 +175,69 @@ bool FSGDynamicTextAssetTypeManifest::SaveToFile(const FString& FilePath) const
 		return false;
 	}
 
+	return true;
+}
+
+bool FSGDynamicTextAssetTypeManifest::SaveToFile(const FString& FilePath) const
+{
+	if (IsUnusable())
+	{
+		UE_LOG(LogSGDynamicTextAssetsRuntime, Verbose,
+			TEXT("FSGDynamicTextAssetTypeManifest: Not saved to '%s', because the last load found the unusable file '%s'"),
+			*FilePath, *UnusableFilePath);
+		return false;
+	}
+
+	FString outputString;
+	if (!ToJsonString(outputString))
+	{
+		return false;
+	}
+
 	if (!FFileHelper::SaveStringToFile(outputString, *FilePath, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM))
 	{
+		FString unsavedText;
+		const TArray<FSGDynamicTextAssetTypeManifestEntry> unsavedTypes = GetUnsavedTypes();
+		if (!unsavedTypes.IsEmpty())
+		{
+			unsavedText = FString::Printf(
+				TEXT(". The TypeIds of these classes are not saved: %s. They stay in use in this session, and the next save that succeeds writes them."),
+				*FString::JoinBy(unsavedTypes, TEXT(", "), [](const FSGDynamicTextAssetTypeManifestEntry& Entry) { return Entry.ClassName; }));
+		}
+
 		UE_LOG(LogSGDynamicTextAssetsRuntime, Error,
-			TEXT("FSGDynamicTextAssetTypeManifest: Failed to write manifest to '%s'"), *FilePath);
+			TEXT("FSGDynamicTextAssetTypeManifest: Failed to write manifest to '%s'%s"),
+			*FPaths::ConvertRelativePathToFull(FilePath), *unsavedText);
 		return false;
 	}
 
 	UE_LOG(LogSGDynamicTextAssetsRuntime, Log,
 		TEXT("FSGDynamicTextAssetTypeManifest: Saved manifest with %d types to '%s'"), Types.Num(), *FilePath);
 	return true;
+}
+
+bool FSGDynamicTextAssetTypeManifest::IsUnusable() const
+{
+	return !UnusableFilePath.IsEmpty();
+}
+
+const FString& FSGDynamicTextAssetTypeManifest::GetUnusableFilePath() const
+{
+	return UnusableFilePath;
+}
+
+TArray<FSGDynamicTextAssetTypeManifestEntry> FSGDynamicTextAssetTypeManifest::GetUnsavedTypes() const
+{
+	return Types.FilterByPredicate([this](const FSGDynamicTextAssetTypeManifestEntry& Entry)
+	{
+		return UnsavedTypeIds.Contains(Entry.TypeId);
+	});
+}
+
+void FSGDynamicTextAssetTypeManifest::MarkSaved()
+{
+	UnsavedTypeIds.Empty();
+	bIsDirty = false;
 }
 
 const FSGDynamicTextAssetTypeManifestEntry* FSGDynamicTextAssetTypeManifest::FindByTypeId(
@@ -225,6 +292,7 @@ void FSGDynamicTextAssetTypeManifest::AddType(const FSGDynamicTextAssetTypeId& T
 		int32 index = Types.Emplace(TypeId, InClass, ParentTypeId);
 		TypeIdIndex.Add(TypeId, index);
 		ClassNameIndex.Add(Types[index].ClassName, index);
+		UnsavedTypeIds.Add(TypeId);
 	}
 
 	bIsDirty = true;
@@ -244,6 +312,7 @@ bool FSGDynamicTextAssetTypeManifest::RemoveType(const FSGDynamicTextAssetTypeId
 	// Remove from indices
 	TypeIdIndex.Remove(TypeId);
 	ClassNameIndex.Remove(className);
+	UnsavedTypeIds.Remove(TypeId);
 
 	// Swap-remove from array and fix up indices
 	Types.RemoveAtSwap(removeIndex);
@@ -349,8 +418,19 @@ void FSGDynamicTextAssetTypeManifest::Clear()
 	Types.Empty();
 	TypeIdIndex.Empty();
 	ClassNameIndex.Empty();
+	UnsavedTypeIds.Empty();
 	RootTypeId.Invalidate();
 	bIsDirty = false;
+}
+
+void FSGDynamicTextAssetTypeManifest::MarkUnusable(const FString& FilePath, const FString& Reason)
+{
+	Clear();
+	UnusableFilePath = FilePath;
+
+	UE_LOG(LogSGDynamicTextAssetsRuntime, Error,
+		TEXT("FSGDynamicTextAssetTypeManifest: %s. The plugin does not write to this file, and the classes of this manifest have no TypeId until it is repaired. Repair the file or restore it from source control, then restart the editor."),
+		*Reason);
 }
 
 void FSGDynamicTextAssetTypeManifest::ApplyServerOverrides(const TSharedPtr<FJsonObject>& ServerData)

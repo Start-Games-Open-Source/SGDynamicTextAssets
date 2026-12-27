@@ -46,20 +46,34 @@ public:
 	explicit FSGDTAExtenderManifest(FName InFrameworkKey);
 
 	/**
-	 * Loads the manifest from a JSON file.
+	 * Loads the manifest from a JSON file, replacing all local entries.
+	 *
+	 * A missing file gives an empty manifest that can be saved. A file that exists but cannot be used makes the manifest
+	 * unusable, with one Error that names the file: it cannot be read or parsed, its schema is wrong, it has no version
+	 * number or no list of extenders, or a newer version of the plugin wrote it.
 	 *
 	 * @param FilePath Absolute path to the manifest JSON file
 	 * @return True if file was loaded and parsed successfully
+	 * @see IsUnusable
 	 */
 	bool LoadFromFile(const FString& FilePath);
 
 	/**
-	 * Saves the manifest to a JSON file.
+	 * Saves the manifest to a JSON file. An unusable manifest is never saved, so the file keeps its content.
 	 *
 	 * @param FilePath Absolute path to write the manifest JSON file
 	 * @return True if file was written successfully
 	 */
 	bool SaveToFile(const FString& FilePath) const;
+
+	/**
+	 * True when the last load found a file that exists but cannot be used. The manifest is then empty, and saving it is refused.
+	 * It stays so until a later load succeeds or finds no file.
+	 */
+	bool IsUnusable() const;
+
+	/** Full path of the file that made this manifest unusable. Empty for a usable manifest. */
+	const FString& GetUnusableFilePath() const;
 
 	/**
 	 * Saves the manifest to a compact binary file for cooked builds.
@@ -183,7 +197,7 @@ public:
 	/** Returns true if the manifest has been modified since last save/load. */
 	bool IsDirty() const;
 
-	/** Clears all local entries. Does not affect server overlay. */
+	/** Clears all local entries. Does not affect server overlay, and an unusable manifest stays unusable. */
 	void Clear();
 
 	/** Returns the framework key identifying which extender system this manifest serves. */
@@ -219,6 +233,14 @@ public:
 private:
 
 	/**
+	 * Empties the manifest, blocks saving it, and logs the one Error for the file.
+	 *
+	 * @param FilePath Full path of the file that cannot be used
+	 * @param Reason Start of the Error, without a period at the end. Names the file.
+	 */
+	void MarkUnusable(const FString& FilePath, const FString& Reason);
+
+	/**
 	 * Parses a single extender entry from a JSON object.
 	 *
 	 * @param EntryObject JSON object to parse
@@ -236,6 +258,9 @@ private:
 
 	/** Server overlay entries. Stored separately from local entries. */
 	TMap<FSGDTAClassId, FSGDTASerializerExtenderRegistryEntry> ServerOverlayEntries;
+
+	/** Full path of the file that the last load could not use. Empty when the manifest may be saved. */
+	FString UnusableFilePath;
 
 	/** Whether the manifest has been modified since last save/load. */
 	uint8 bIsDirty : 1 = 0;

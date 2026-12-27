@@ -72,6 +72,8 @@ data:
 
 > **Note:** Nested struct field names use camelCase in YAML (e.g., `baseArmor` instead of `BaseArmor`) because `FJsonObjectConverter::UStructToJsonObject` applies `StandardizeCase()` which lowercases the first character. The YAML serializer handles this case-insensitively during deserialization.
 
+> **Blueprint structs:** Give each member of a struct that you made in the editor a name of your own that has only letters, digits and `_`. A packaged game may not find a member with a space or another special character in its name, or a member that still has the name it got when it was added. The member then has its default value there. If you rename a member later, change its name in the DTA files too. This is true for JSON, XML and YAML.
+
 **Maps** use nested mappings:
 ```yaml
 data:
@@ -80,7 +82,11 @@ data:
     Ice: 0.8
 ```
 
-**Integer optimization:** Numeric values without fractional parts are stored as YAML integers for cleaner output. Values with fractional parts are stored as floats.
+**Numbers:** Only exactly whole numbers are stored as YAML integers. All other numbers are stored as YAML decimal numbers with all their digits, so a value is exactly the same after a save and a load. For example, a `float` of 0.1 is `0.10000000149011612` in the file, because this is its real value.
+
+> **Limit in every file format (JSON, XML and YAML):** Numbers in an `FInstancedStruct` or a `TOptional` property, and `float` or `double` values in the keys of a map, keep only six places after the point. Two keys that are equal after rounding to six places become one entry.
+
+**Texts that end with a colon:** Such a text is stored in double quotes, for example `Title: "Name:"`. Without the quotes, YAML reads it as a key without a value, and the text is lost. If the file has a mapping or a list where a property expects a text, the load logs a Warning that names the dynamic text asset and the property.
 
 ## FSGDynamicTextAssetYamlSerializer
 
@@ -92,14 +98,18 @@ The YAML serializer implementation. Inherits from `FSGDynamicTextAssetSerializer
 
 ### Implementation Details
 
-- **Reading and writing:** Uses the [fkYAML](https://github.com/Start-Games/fkYAML) header-only C++ library for parsing and emitting YAML documents
-- **Property conversion:** Uses the `FSGDynamicTextAssetSerializerBase` JSON-intermediate helpers (`SerializePropertyToValue` / `DeserializeValueToProperty`), keeping format-specific complexity contained to the YAML-to-FJsonValue bridge
+- **Reading and writing:** Uses the [fkYAML](https://github.com/Start-Games-Open-Source/fkYAML) header-only C++ library for parsing and emitting YAML documents
+- **Property conversion:** Uses the `FSGDynamicTextAssetSerializerBase` JSON-intermediate helpers (`SerializePropertyToValue` / `DeserializeValueToProperty` / `DeserializeValueToOwnedProperty`), keeping format-specific complexity contained to the YAML-to-FJsonValue bridge
 - **String conversion:** FString to/from std::string conversion uses `StringCast<UTF8CHAR>` and `UTF8_TO_TCHAR` for proper UTF-8 handling
 - **Warning suppression:** fkYAML headers are wrapped in `THIRD_PARTY_INCLUDES_START` / `THIRD_PARTY_INCLUDES_END` macros to suppress Unreal Engine compiler warnings
 
 ### Dependencies
 
 The YAML serializer uses the fkYAML library, included as a git submodule at `Source/ThirdParty/fkYAML/`. The include path is configured in `SGDynamicTextAssetsRuntime.Build.cs`. No linking is required as fkYAML is header-only.
+
+- **Version:** fkYAML 0.4.3 plus two later commits of the original project, at commit `4e626a2`. The fork has no changes of its own.
+- **Writing:** Plugin code writes YAML only with `SGDTAYamlText::Write` (`Private/Serialization/SGDTAYamlText.h`). The writer of fkYAML itself keeps only six digits of a decimal number and writes a text that ends with a colon without quotes.
+- **Updates:** Whoever updates the library also updates these lines in the same change.
 
 ### Interface Methods
 
@@ -172,7 +182,7 @@ The `ExtractSGDTAssetBundles()` method on the serializer can parse the `sgdtAsse
 
 The YAML serializer uses the fkYAML library under the MIT license.
 
-- **Source:** [https://github.com/Start-Games/fkYAML](https://github.com/Start-Games/fkYAML) (fork of [https://github.com/fktn-k/fkYAML](https://github.com/fktn-k/fkYAML))
+- **Source:** [https://github.com/Start-Games-Open-Source/fkYAML](https://github.com/Start-Games-Open-Source/fkYAML) (fork of [https://github.com/fktn-k/fkYAML](https://github.com/fktn-k/fkYAML))
 - **License:** MIT
 - **Copyright:** Copyright (c) 2023-2025 Kensuke Fukutani
 
@@ -270,5 +280,39 @@ data:
       SG_INST_OBJ_CLASS: /Script/MyGame.USlashEffect
       ParticleScale: 1.5
 ```
+
+The same form is used in an array, a set or a map of instanced objects inside another instanced object. It is also used for an instanced object in a struct, on the DTA or inside an object. The struct can also be in an array, a set or a map.
+
+In this example, `HitEffects` is an array, `PassiveEffects` is a set, `ElementalEffects` is a map, and `FinisherSlot` is a struct. `SG_STRUCT_TYPE` is the name of the struct type:
+
+```yaml
+data:
+  WeaponBehavior:
+    SG_INST_OBJ_CLASS: /Script/MyGame.UComboWeaponBehavior
+    HitEffects:
+      - SG_INST_OBJ_CLASS: /Script/MyGame.USlashEffect
+        ParticleScale: 1.5
+      - None
+    PassiveEffects:
+      - SG_INST_OBJ_CLASS: /Script/MyGame.UGlowEffect
+        Brightness: 2.0
+    ElementalEffects:
+      Fire:
+        SG_INST_OBJ_CLASS: /Script/MyGame.UBurnEffect
+        Duration: 5.0
+    FinisherSlot:
+      effect:
+        SG_INST_OBJ_CLASS: /Script/MyGame.USlashEffect
+        ParticleScale: 3.0
+      SG_STRUCT_TYPE: WeaponEffectSlot
+```
+
+An empty entry in these places is the text `None`, not `null`.
+
+An instanced object in an `FInstancedStruct` or a `TOptional` is not saved. The file has only its path.
+
+> **Version 1.4.0 or older:** Each load loses the instanced objects in these places without a message, and the next save removes them from the file. Use instanced objects only directly on the DTA (also in an array, a set or a map), or one at a time inside another instanced object. Do not use them in structs.
+>
+> Search your files for `_ClassName` and `/Engine/Transient`. A file with `_ClassName` loads after you update the plugin, and the next save writes the new form. A value with `/Engine/Transient` was never saved, so you must set it again.
 
 [Back to Table of Contents](../TableOfContents.md)

@@ -63,6 +63,8 @@ TMap<FName, TSoftObjectPtr<USoundBase>> SoundEffects;
 
 The inner elements do not need their own `AssetBundles` meta tag. If an inner element does have its own tag, it takes precedence over the container's tag.
 
+The per-property extender stores such a container as a whole and has some limits. See [Arrays, Sets, and Maps](../Serialization/AssetBundleExtenders.md#arrays-sets-and-maps).
+
 ## How Extraction Works
 
 Bundle data is extracted from a UObject by walking its property hierarchy using `TFieldIterator<FProperty>`. The extraction is performed by `FSGDynamicTextAssetBundleData::ExtractFromObject()`.
@@ -146,7 +148,7 @@ Complete bundle data for a single DTA instance:
 | `HasBundles() const` | True if any bundles were extracted |
 | `FindBundle(FName) const` | Returns pointer to a bundle by name, or nullptr |
 | `GetBundleNames(TArray<FName>&) const` | Populates array with all bundle names |
-| `GetPathsForBundle(FName, TArray<FSoftObjectPath>&) const` | Collects all paths for a specific bundle |
+| `GetPathsForBundle(FName, TArray<FSoftObjectPath>&) const` | Appends the bundle's paths to the array without clearing it and skips null paths. Returns true if at least one path was added |
 | `Reset()` | Clears all bundle data |
 
 ## Provider Interface
@@ -158,7 +160,7 @@ Bundle support is defined at the `ISGDynamicTextAssetProvider` level:
 virtual const FSGDynamicTextAssetBundleData& GetSGDTAssetBundleData() const = 0;
 
 // Mutable access for serializers and editor tools
-virtual FSGDynamicTextAssetBundleData& GetMutableSGDTAssetBundleData() = 0;
+virtual FSGDynamicTextAssetBundleData& GetSGDTAssetBundleData_Mutable() = 0;
 
 // Convenience check (default: delegates to HasBundles())
 virtual bool HasSGDTAssetBundles() const;

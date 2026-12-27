@@ -48,7 +48,7 @@ struct SGDYNAMICTEXTASSETSRUNTIME_API FSGAssetBundleExtenderMapping
 	FSGDTASerializerFormat AppliesTo;
 
 	/** The extender class ID to use for the matched formats, resolved via the asset bundle extender manifest. */
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, meta = (SGDTAClassType = "USGDTAAssetBundleExtender"))
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, meta = (SGDTAClassType = "SGDTAAssetBundleExtender"))
 	FSGDTAClassId ExtenderClassId;
 
 	bool operator==(const FSGAssetBundleExtenderMapping& Other) const
@@ -72,7 +72,7 @@ struct SGDYNAMICTEXTASSETSRUNTIME_API FSGAssetBundleExtenderMapping
  *
  * Using a Data Asset instead of INI files prevents players from
  * modifying settings in shipped builds. Create an instance of this
- * asset and assign it in Project Settings > Game > SG Dynamic Text Assets.
+ * asset and assign it in Project Settings > Start Games > SG Dynamic Text Assets.
  *
  * Access via USGDynamicTextAssetSettings::GetSettings().
  */
@@ -133,7 +133,7 @@ public:
 /**
  * Project settings for SGDynamicTextAssets plugin.
  *
- * Appears in Project Settings > Game > SG Dynamic Text Assets.
+ * Appears in Project Settings > Start Games > SG Dynamic Text Assets.
  * Stores a soft reference to the settings data asset.
  */
 UCLASS(Config = "Game", DefaultConfig, ClassGroup = "Start Games", meta = (DisplayName = "SG Dynamic Text Assets"))

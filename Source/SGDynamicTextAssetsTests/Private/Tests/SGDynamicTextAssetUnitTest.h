@@ -5,6 +5,7 @@
 #include "CoreMinimal.h"
 #include "Core/SGDynamicTextAsset.h"
 #include "Core/SGDynamicTextAssetRef.h"
+#include "GameplayTagContainer.h"
 
 #include "SGDynamicTextAssetUnitTest.generated.h"
 
@@ -33,4 +34,12 @@ public:
 	/** Test dynamic text asset reference for FSGDynamicTextAssetRef round-trip (ID only). */
 	UPROPERTY()
 	FSGDynamicTextAssetRef TestRef;
+
+	/** Test gameplay tag round-trip. A tag has a text import, but no text export. */
+	UPROPERTY()
+	FGameplayTag TestGameplayTag;
+
+	/** Test gameplay tag container round-trip. */
+	UPROPERTY()
+	FGameplayTagContainer TestGameplayTags;
 };

@@ -240,7 +240,7 @@ bool FSGDynamicTextAssetJsonSerializer::SerializeProvider(const ISGDynamicTextAs
                     FScriptMapHelper mapHelper(mapProp, valuePtr);
                     TSharedRef<FJsonObject> mapObject = MakeShared<FJsonObject>();
 
-                    for (int32 i = 0; i < mapHelper.Num(); ++i)
+                    for (int32 i = 0; i < mapHelper.GetMaxIndex(); ++i)
                     {
                         if (mapHelper.IsValidIndex(i))
                         {
@@ -621,7 +621,7 @@ bool FSGDynamicTextAssetJsonSerializer::DeserializeProvider(const FString& InStr
             }
         }
 
-        if (!DeserializeValueToProperty(jsonValue, property, valuePtr))
+        if (!DeserializeValueToOwnedProperty(jsonValue, property, valuePtr, providerObject))
         {
             UE_LOG(LogSGDynamicTextAssetsRuntime, Warning, TEXT("FSGDynamicTextAssetJsonSerializer: Failed to deserialize property(%s) on OutProvider(%s)"),
                 *property->GetName(), *GetNameSafe(providerObject));

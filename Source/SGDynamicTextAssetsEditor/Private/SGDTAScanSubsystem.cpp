@@ -7,6 +7,7 @@
 #include "Management/SGDTAExtenderManifest.h"
 #include "Management/SGDTASerializerExtenderRegistry.h"
 #include "Management/SGDTAFileManager.h"
+#include "Management/SGDTAManifestSavePolicy.h"
 #include "Management/SGDynamicTextAssetFileInfo.h"
 #include "Management/SGDynamicTextAssetRegistry.h"
 #include "Serialization/AssetBundleExtenders/SGDTAAssetBundleExtender.h"
@@ -34,8 +35,11 @@ void USGDynamicTextAssetScanSubsystem::Initialize(FSubsystemCollectionBase& Coll
 	ProjectManifestPath = FSGDTAProjectManifest::GetDefaultManifestPath();
 	ProjectManifest.LoadFromFile(ProjectManifestPath);
 
-	// Check organization version and migrate if needed
-	if (!ProjectManifest.IsLoaded() || !ProjectManifest.IsCurrentVersion())
+	// Check organization version and migrate if needed. A manifest file that cannot be used is left alone, and a process
+	// that may not save manifests works with what is on disk.
+	const bool bIsOutdated = !ProjectManifest.IsLoaded() || !ProjectManifest.IsCurrentVersion();
+	const bool bCanMigrate = !ProjectManifest.IsUnusable() && FSGDTAManifestSavePolicy::CanSaveManifests();
+	if (bIsOutdated && bCanMigrate)
 	{
 		const int32 loadedVersion = ProjectManifest.GetOrganizationVersion();
 		UE_LOG(LogSGDynamicTextAssetsEditor, Log,
@@ -514,6 +518,12 @@ bool USGDynamicTextAssetScanSubsystem::ProcessOneExtenderDiscoveryItem()
 	TSharedPtr<FSGDTAExtenderManifest> manifest = registry->GetExtenderRegistry().GetOrCreateManifest(
 		SGDynamicTextAssetConstants::ASSET_BUNDLE_EXTENDER_FRAMEWORK_KEY);
 	if (!manifest.IsValid())
+	{
+		return PendingExtenderClasses.Num() > 0;
+	}
+
+	// The extenders of a manifest that cannot be used get no new ClassId until its file is repaired
+	if (manifest->IsUnusable())
 	{
 		return PendingExtenderClasses.Num() > 0;
 	}

@@ -190,7 +190,7 @@ Read `Context.GetValidationUsecase()` in engine checks to distinguish these `EDa
 | DTA browser [Validate or Validate All](../Editor/DynamicTextAssetBrowser.md#validate-all) | `Manual` | Selected files or all discovered files on disk, not unsaved edits. Refresh does not validate. |
 | [Cook commandlet](../Reference/Commandlets.md#cook-commandlet) with `-validate` | `Commandlet` | All files or the `-class` selection, without binary output. |
 | Cook commandlet in cook mode or automatic DTA cook | `Commandlet` | The source files for that cook. A validation failure aborts the DTA cook before cleaning or writing output. |
-| Changelist pre-submit | `PreSubmit` | Modified files with supported DTA extensions. |
+| Changelist pre-submit | `PreSubmit` | Modified files with supported DTA extensions, except files in the plugin's internal folder `Content/_SGDynamicTextAssets/`. |
 
 **Loads are plugin-only.** Subsystem and editor cache loads call `Native_ValidateDynamicTextAsset()` directly. Calling it yourself does not invoke engine validation either. In editor tools, use `FSGDTAValidationBridge::Validate` for an object or the `ValidateDynamicTextAssetFile` overload with a usecase for a file. The older file, cook and write preparation overloads without a usecase retain plugin-only validation.
 
@@ -199,6 +199,8 @@ Read `Context.GetValidationUsecase()` in engine checks to distinguish these `EDa
 ### Changelist Pre-Submit
 
 `USGDynamicTextAssetChangelistValidator` runs only for `PreSubmit` on the exact `UDataValidationChangelist` class. It looks for supported DTA extensions in `ModifiedFiles`, ignoring `DeletedFiles` and unrelated extensions. Matching is by extension, not by content root. Relative paths resolve from the project directory.
+
+The validator skips every file under the plugin's internal folder, `Content/_SGDynamicTextAssets/`. The plugin keeps its own files there, such as manifests. Some of them have a DTA extension, for example `SerializerExtenders/DTA_AssetBundles_Extenders.dta.json`, but they are not DTAs. A changelist whose only files with a DTA extension are in that folder is declined, like one without DTA files.
 
 The validator checks every matching file before reporting failures by project-relative path. A later valid file cannot erase an earlier failure. A changelist with no candidates is declined; if the candidates disappear after acceptance, it passes.
 
@@ -434,7 +436,7 @@ static bool IsInstancedObjectProperty(const FProperty* InProperty);
 static UClass* ResolveInstancedObjectClass(const FString& ClassIdentifier);
 
 // Recursively collect all UClass references used by instanced sub-objects
-// Scans single, TArray, TSet, and TMap instanced properties
+// Scans single, TArray, TSet, and TMap instanced properties, and looks into structs
 static void CollectInstancedObjectClasses(
     const UObject* Object,
     TSet<UClass*>& OutClasses);

@@ -221,7 +221,11 @@ public:
      * For each registered root class: loads the manifest from disk (or creates a new one),
      * walks all descendants via reflection, assigns type IDs to new classes,
      * saves if changed, and rebuilds the TypeId/Class lookup maps.
+     * Only an editor session saves. The classes of a manifest file that cannot be used get no TypeId, and the file is
+     * neither written nor read again in this session. A TypeId that could not be saved stays the same in the next sync.
      * Editor-only operation. In cooked builds, this is a no-op and leaves registry state unchanged.
+     *
+     * @see FSGDTAManifestSavePolicy::CanSaveManifests
      */
     void SyncManifests();
 
@@ -266,6 +270,12 @@ public:
      */
     static FString GetRootClassManifestFilePath(const UClass* RootClass);
 
+    /**
+     * Full paths of the type and extender manifest files that exist but cannot be used. Empty when every manifest is
+     * usable or has no file yet. A build made while this is not empty would miss the TypeIds or ClassIds of these manifests.
+     */
+    TArray<FString> GetUnusableManifestPaths() const;
+
     /** Delegate broadcast when classes are registered or unregistered. */
     FOnDynamicTextAssetRegistryChanged OnRegistryChanged;
 
@@ -292,12 +302,26 @@ public:
 
 private:
 
+#if WITH_DEV_AUTOMATION_TESTS
+    friend class FSGDTAManifestTestScope;
+#endif
+
     /**
      * Loads extender manifests from disk, registers built-in extenders,
-     * and saves changes back to disk if any manifests were dirtied.
+     * and saves changes back to disk if any manifests were dirtied and this is an editor session.
+     * A manifest whose file cannot be used gets no new extenders.
      * Called during Initialize() in editor builds only.
+     *
+     * @param Directory Folder that holds the extender manifests
      */
-    void LoadAndPersistExtenderManifests();
+    void LoadAndPersistExtenderManifests(const FString& Directory);
+
+    /**
+     * Does the work of SyncManifests() for the type manifests in one folder.
+     *
+     * @param TypeManifestsDirectory Folder that holds one type manifest per registered root class
+     */
+    void SyncManifestsInDirectory(const FString& TypeManifestsDirectory);
 
     /** Rebuilds the cached class list from registered bases + reflection */
     void RebuildClassCache() const;

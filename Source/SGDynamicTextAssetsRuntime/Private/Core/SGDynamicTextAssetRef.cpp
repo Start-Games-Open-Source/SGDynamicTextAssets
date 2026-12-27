@@ -159,9 +159,12 @@ void FSGDynamicTextAssetRef::LoadAsync(const UObject* WorldContextObject,
             TEXT("FSGDynamicTextAssetRef::LoadAsync: Async-loading %d bundle asset(s) for DTA '%s'"),
             paths.Num(), *GetNameSafe(Provider.GetObject()));
 
+        // The cache may drop the DTA while its bundle loads, and a lambda does not keep it alive
+        const TWeakObjectPtr<UObject> weakProvider(Provider.GetObject());
+
         FStreamableManager& streamableManager = UAssetManager::Get().GetStreamableManager();
         streamableManager.RequestAsyncLoad(paths,
-            FStreamableDelegate::CreateLambda([Provider, Callback = MoveTemp(Callback), paths]()
+            FStreamableDelegate::CreateLambda([weakProvider, Callback = MoveTemp(Callback), paths]()
             {
 #if !UE_BUILD_SHIPPING
                 // Validate each loaded object, only doing this on non-shipping builds
@@ -179,10 +182,21 @@ void FSGDynamicTextAssetRef::LoadAsync(const UObject* WorldContextObject,
                     }
                 }
 #endif
-                if (Callback)
+                if (!Callback)
                 {
-                    Callback(Provider, true);
+                    return;
                 }
+
+                UObject* providerObject = weakProvider.Get();
+                if (!providerObject)
+                {
+                    UE_LOG(LogSGDynamicTextAssetsRuntime, Verbose,
+                        TEXT("FSGDynamicTextAssetRef::LoadAsync: The DTA was destroyed while its bundle assets loaded"));
+                    Callback(TScriptInterface<ISGDynamicTextAssetProvider>(), false);
+                    return;
+                }
+
+                Callback(TScriptInterface<ISGDynamicTextAssetProvider>(providerObject), true);
             }));
     };
 

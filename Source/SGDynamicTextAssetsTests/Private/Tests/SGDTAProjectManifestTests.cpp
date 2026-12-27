@@ -10,6 +10,7 @@
 #include "HAL/FileManager.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
+#include "Misc/ScopeExit.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 
@@ -244,6 +245,36 @@ bool FProjectManifest_VersionDetection_CurrentIsCurrent::RunTest(const FString& 
 	TestTrue(TEXT("Current version should be current"), loaded.IsCurrentVersion());
 
 	SGProjectManifestTestUtils::Cleanup(subDir);
+
+	// A manifest that a newer version of the plugin wrote is reported once and does not load, and no save may replace it
+	const FString newerDir = FPaths::ConvertRelativePathToFull(
+		FPaths::Combine(FPaths::AutomationTransientDir(), TEXT("SGDTAProjectManifest_Newer")));
+	ON_SCOPE_EXIT
+	{
+		IFileManager::Get().DeleteDirectory(*newerDir, false, true);
+	};
+
+	const FString newerFilePath = FPaths::Combine(newerDir, TEXT("ProjectManifest.json"));
+	const FString newerText = FString::Printf(
+		TEXT("{\"schema\":\"dta_project_manifest\",\"organizationVersion\":%d,\"addedLater\":\"keep\",\"typeManifests\":[],\"extenderManifests\":[],\"formatVersions\":{}}"),
+		FSGDTAProjectManifest::CURRENT_ORGANIZATION_VERSION + 1);
+	if (!TestTrue(TEXT("Setup should write the newer manifest"), FFileHelper::SaveStringToFile(newerText, *newerFilePath)))
+	{
+		return false;
+	}
+
+	AddExpectedErrorPlain(newerFilePath, EAutomationExpectedErrorFlags::Contains, 1);
+
+	FSGDTAProjectManifest newer;
+	TestFalse(TEXT("A newer manifest should not load"), newer.LoadFromFile(newerFilePath));
+
+	newer.SetOrganizationVersion(FSGDTAProjectManifest::CURRENT_ORGANIZATION_VERSION);
+	TestFalse(TEXT("Saving over a newer manifest should be refused"), newer.SaveToFile(newerFilePath));
+
+	FString textAfterSave;
+	FFileHelper::LoadFileToString(textAfterSave, *newerFilePath);
+	TestEqualSensitive(TEXT("The newer manifest should be unchanged"), textAfterSave, newerText);
+
 	return true;
 }
 

@@ -43,7 +43,7 @@ A reusable USTRUCT wrapping `FGuid` for identifying extender classes in manifest
 Key properties:
 - Stable across sessions (persisted in manifest files)
 - Blueprint-exposed with a custom editor class picker
-- Supports `meta=(SGDTAClassType="USGDTAAssetBundleExtender")` for filtering to a base class
+- Supports `meta=(SGDTAClassType="SGDTAAssetBundleExtender")` for filtering to a base class. The value is the class name without the `U` prefix
 
 ## Registry and Manifests
 
@@ -68,7 +68,9 @@ Extender classes are discovered via reflection rather than manual registration. 
 2. Scans for all concrete subclasses via `GetDerivedClasses()`
 3. Assigns a new `FSGDTAClassId` to any class not already in the manifest
 4. Updates stale class paths for existing entries
-5. Saves dirty manifests to disk
+5. Saves dirty manifests to disk, in an editor session only
+
+A manifest file that cannot be used is never overwritten, and its extenders have no `FSGDTAClassId` until it is repaired. See [When Manifests Are Saved](../Advanced/TypeManifestSystem.md#when-manifests-are-saved).
 
 No hardcoded GUIDs exist. All extender IDs are generated on first discovery and persist in the manifest file.
 

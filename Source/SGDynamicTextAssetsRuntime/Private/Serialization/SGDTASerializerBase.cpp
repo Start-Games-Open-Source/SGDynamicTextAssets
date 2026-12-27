@@ -15,6 +15,7 @@
 #include "UObject/UnrealType.h"
 
 const FString FSGDynamicTextAssetSerializerBase::INSTANCED_OBJECT_CLASS_KEY = TEXT("SG_INST_OBJ_CLASS");
+const FString FSGDynamicTextAssetSerializerBase::LEGACY_INSTANCED_OBJECT_CLASS_KEY = TEXT("_ClassName");
 const FString FSGDynamicTextAssetSerializerBase::STRUCT_TYPE_KEY = TEXT("SG_STRUCT_TYPE");
 const FString FSGDynamicTextAssetSerializerBase::INSTANCED_STRUCT_TYPE_KEY = TEXT("SG_INST_STRUCT_TYPE");
 
@@ -53,6 +54,19 @@ static void InjectStructMarkerIntoObject(
             FSGDynamicTextAssetSerializerBase::STRUCT_TYPE_KEY,
             StructProp->Struct->GetFName().ToString());
     }
+}
+
+// Returns the text of a map key in the same two steps as FJsonObjectConverter, so that the entry of the key is found.
+static FString GetMapKeyText(FProperty* KeyProp, const void* KeyPtr)
+{
+    FString keyText;
+    const TSharedPtr<FJsonValue> keyValue = FJsonObjectConverter::UPropertyToJsonValue(KeyProp, KeyPtr, 0, 0);
+    if (!keyValue.IsValid() || !keyValue->TryGetString(keyText))
+    {
+        keyText.Reset();
+        KeyProp->ExportTextItem_Direct(keyText, KeyPtr, nullptr, nullptr, PPF_None);
+    }
+    return keyText;
 }
 
 // Post-process a serialized JSON value to inject struct type markers based on the property descriptor.
@@ -126,10 +140,7 @@ static void InjectStructTypeMarkers(
         FScriptMapHelper mapHelper(mapProp, ValuePtr);
         for (FScriptMapHelper::FIterator itr = mapHelper.CreateIterator(); itr; ++itr)
         {
-            // Build the key string the same way FJsonObjectConverter does
-            FString keyString;
-            mapProp->KeyProp->ExportTextItem_Direct(keyString, mapHelper.GetKeyPtr(itr.GetInternalIndex()),
-                nullptr, nullptr, PPF_None);
+            const FString keyString = GetMapKeyText(mapProp->KeyProp, mapHelper.GetKeyPtr(itr.GetInternalIndex()));
 
             TSharedPtr<FJsonValue> mapEntryValue = (*mapObjPtr)->TryGetField(keyString);
             const TSharedPtr<FJsonObject>* entryObjPtr = nullptr;
@@ -345,13 +356,65 @@ static TSharedPtr<FJsonValue> StripStructTypeMarkers(const TSharedPtr<FJsonValue
     return JsonValue;
 }
 
+/**
+ * Stops the engine from creating an object without an owner, which would crash.
+ * Returns true if the value is a JSON object for an object property. The value is then skipped, with an Error in the log.
+ */
+static bool RejectObjectValue(const TSharedPtr<FJsonValue>& JsonValue, const FProperty* Property)
+{
+    if (!CastField<FObjectProperty>(Property))
+    {
+        return false;
+    }
+
+    if (!JsonValue.IsValid())
+    {
+        return false;
+    }
+
+    if (JsonValue->Type != EJson::Object)
+    {
+        return false;
+    }
+
+    UE_LOG(LogSGDynamicTextAssetsRuntime, Error,
+        TEXT("DeserializeValueToProperty: Property '%s' has a JSON object as its value, so the value is skipped. Instanced objects need DeserializeValueToOwnedProperty."),
+        *Property->GetName());
+    return true;
+}
+
 } // namespace SGDTASerializerPrivate
 
 TSharedPtr<FJsonValue> FSGDynamicTextAssetSerializerBase::SerializePropertyToValue(
     FProperty* Property,
     const void* ValuePtr) const
 {
-    TSharedPtr<FJsonValue> result = FJsonObjectConverter::UPropertyToJsonValue(Property, ValuePtr, 0, 0);
+    // The engine writes instanced objects in its own form, or only their path. Write the documented form instead.
+    const FJsonObjectConverter::CustomExportCallback exportInstancedObject = FJsonObjectConverter::CustomExportCallback::CreateLambda(
+        [this](FProperty* InProperty, const void* InValuePtr) -> TSharedPtr<FJsonValue>
+        {
+            if (!IsInstancedObjectProperty(InProperty))
+            {
+                return nullptr;
+            }
+
+            const FObjectProperty* objectProp = CastField<FObjectProperty>(InProperty);
+            if (!objectProp)
+            {
+                return nullptr;
+            }
+
+            // The engine writes an empty entry as the text None, which keeps its place in the container
+            const UObject* subObject = objectProp->GetObjectPropertyValue(InValuePtr);
+            if (!subObject)
+            {
+                return nullptr;
+            }
+
+            return SerializeInstancedObjectToValue(objectProp, subObject);
+        });
+
+    TSharedPtr<FJsonValue> result = FJsonObjectConverter::UPropertyToJsonValue(Property, ValuePtr, 0, 0, &exportInstancedObject);
 
     SGDTASerializerPrivate::InjectStructTypeMarkers(result, Property, ValuePtr);
 
@@ -364,7 +427,50 @@ bool FSGDynamicTextAssetSerializerBase::DeserializeValueToProperty(
     void* ValuePtr) const
 {
     TSharedPtr<FJsonValue> cleanedValue = SGDTASerializerPrivate::StripStructTypeMarkers(Value, Property);
-    return FJsonObjectConverter::JsonValueToUProperty(cleanedValue, Property, ValuePtr, 0, 0);
+    const FJsonObjectConverter::CustomImportCallback rejectObjectValues = FJsonObjectConverter::CustomImportCallback::CreateLambda(
+        [](const TSharedPtr<FJsonValue>& InValue, FProperty* InProperty, void* /*InValuePtr*/) -> bool
+        {
+            return SGDTASerializerPrivate::RejectObjectValue(InValue, InProperty);
+        });
+    return FJsonObjectConverter::JsonValueToUProperty(cleanedValue, Property, ValuePtr, 0, 0, false, nullptr, &rejectObjectValues);
+}
+
+bool FSGDynamicTextAssetSerializerBase::DeserializeValueToOwnedProperty(
+    const TSharedPtr<FJsonValue>& Value,
+    FProperty* Property,
+    void* ValuePtr,
+    UObject* Owner) const
+{
+    if (!Property->ContainsInstancedObjectProperty())
+    {
+        return DeserializeValueToProperty(Value, Property, ValuePtr);
+    }
+
+    const FJsonObjectConverter::CustomImportCallback importInstancedObject = FJsonObjectConverter::CustomImportCallback::CreateLambda(
+        [this, Owner](const TSharedPtr<FJsonValue>& InValue, FProperty* InProperty, void* InValuePtr) -> bool
+        {
+            if (!IsInstancedObjectProperty(InProperty))
+            {
+                return SGDTASerializerPrivate::RejectObjectValue(InValue, InProperty);
+            }
+
+            // Delegates and interfaces can have the instanced flag too
+            const FObjectProperty* objectProp = CastField<FObjectProperty>(InProperty);
+            if (!objectProp)
+            {
+                return false;
+            }
+
+            // True also for an unreadable object. With false, the engine would create the object itself and crash.
+            if (!DeserializeValueToInstancedObject(InValue, objectProp, InValuePtr, Owner))
+            {
+                objectProp->SetObjectPropertyValue(InValuePtr, nullptr);
+            }
+            return true;
+        });
+
+    const TSharedPtr<FJsonValue> cleanedValue = SGDTASerializerPrivate::StripStructTypeMarkers(Value, Property);
+    return FJsonObjectConverter::JsonValueToUProperty(cleanedValue, Property, ValuePtr, 0, 0, false, nullptr, &importInstancedObject);
 }
 
 bool FSGDynamicTextAssetSerializerBase::ShouldSerializeProperty(const FProperty* Property) const
@@ -463,6 +569,27 @@ bool FSGDynamicTextAssetSerializerBase::DeserializeValueToInstancedObject(
         return true;
     }
 
+    // Text is None for an empty entry, or the path of an object that an older version did not save
+    if (Value->Type == EJson::String)
+    {
+        Property->SetObjectPropertyValue(PropertyValuePtr, nullptr);
+
+        const FString textValue = Value->AsString();
+        if (textValue.IsEmpty())
+        {
+            return true;
+        }
+        if (textValue.Equals(TEXT("None"), ESearchCase::IgnoreCase))
+        {
+            return true;
+        }
+
+        UE_LOG(LogSGDynamicTextAssetsRuntime, Warning,
+            TEXT("DeserializeValueToInstancedObject: Property '%s' has only the path '%s' of an instanced object, not its values. The object cannot be loaded."),
+            *Property->GetName(), *textValue);
+        return false;
+    }
+
     // Must be a JSON object
     const TSharedPtr<FJsonObject>* jsonObjectPtr = nullptr;
     if (!Value->TryGetObject(jsonObjectPtr) || !jsonObjectPtr || !jsonObjectPtr->IsValid())
@@ -475,9 +602,14 @@ bool FSGDynamicTextAssetSerializerBase::DeserializeValueToInstancedObject(
 
     const TSharedPtr<FJsonObject>& jsonObject = *jsonObjectPtr;
 
-    // Read the class name from the reserved key
+    // Read the class name from the reserved key. Older versions wrote another key.
     FString className;
-    if (!jsonObject->TryGetStringField(INSTANCED_OBJECT_CLASS_KEY, className) || className.IsEmpty())
+    if (!jsonObject->TryGetStringField(INSTANCED_OBJECT_CLASS_KEY, className))
+    {
+        jsonObject->TryGetStringField(LEGACY_INSTANCED_OBJECT_CLASS_KEY, className);
+    }
+
+    if (className.IsEmpty())
     {
         UE_LOG(LogSGDynamicTextAssetsRuntime, Error,
             TEXT("DeserializeValueToInstancedObject: Missing '%s' field in instanced object JSON for property '%s'"),
@@ -553,7 +685,7 @@ bool FSGDynamicTextAssetSerializerBase::DeserializeValueToInstancedObject(
             }
         }
 
-        if (!DeserializeValueToProperty(fieldValue, subProperty, valuePtr))
+        if (!DeserializeValueToOwnedProperty(fieldValue, subProperty, valuePtr, newSubObject))
         {
             UE_LOG(LogSGDynamicTextAssetsRuntime, Warning,
                 TEXT("DeserializeValueToInstancedObject: Failed to deserialize property '%s' on instanced class '%s'"),
@@ -588,99 +720,68 @@ UClass* FSGDynamicTextAssetSerializerBase::ResolveInstancedObjectClass(const FSt
 namespace SGDynamicTextAssetSerializerBasePrivate
 {
 
-static void CollectFromObject(const UObject* Object, TSet<TObjectPtr<UClass>>& OutClasses)
+static void CollectFromValue(const FProperty* Property, const void* ValuePtr, TSet<TObjectPtr<UClass>>& OutClasses);
+
+/** Collects the classes of the instanced objects in all properties of an object or a struct. */
+static void CollectFromStruct(const UStruct* Struct, const void* ContainerPtr, TSet<TObjectPtr<UClass>>& OutClasses)
 {
-    if (!Object)
+    for (TFieldIterator<FProperty> itr(Struct); itr; ++itr)
+    {
+        CollectFromValue(*itr, itr->ContainerPtrToValuePtr<void>(ContainerPtr), OutClasses);
+    }
+}
+
+/** Collects the classes of the instanced objects in one value: an object, a container or a struct. Map keys are ignored. */
+static void CollectFromValue(const FProperty* Property, const void* ValuePtr, TSet<TObjectPtr<UClass>>& OutClasses)
+{
+    if (!Property->ContainsInstancedObjectProperty())
     {
         return;
     }
 
-    for (TFieldIterator<FProperty> propIt(Object->GetClass()); propIt; ++propIt)
+    if (const FObjectProperty* objectProp = CastField<FObjectProperty>(Property))
     {
-        FProperty* property = *propIt;
-        const void* valuePtr = property->ContainerPtrToValuePtr<void>(Object);
-
-        // Single instanced object
-        if (FSGDynamicTextAssetSerializerBase::IsInstancedObjectProperty(property))
+        if (const UObject* subObject = objectProp->GetObjectPropertyValue(ValuePtr))
         {
-            if (const FObjectProperty* objectProp = CastField<FObjectProperty>(property))
-            {
-                if (const UObject* subObject = objectProp->GetObjectPropertyValue(valuePtr))
-                {
-                    OutClasses.Add(subObject->GetClass());
-                    CollectFromObject(subObject, OutClasses);
-                }
-                continue;
-            }
+            OutClasses.Add(subObject->GetClass());
+            CollectFromStruct(subObject->GetClass(), subObject, OutClasses);
         }
+        return;
+    }
 
-        // TArray of instanced objects
-        if (const FArrayProperty* arrayProp = CastField<FArrayProperty>(property))
+    if (const FArrayProperty* arrayProp = CastField<FArrayProperty>(Property))
+    {
+        FScriptArrayHelper arrayHelper(arrayProp, ValuePtr);
+        for (int32 index = 0; index < arrayHelper.Num(); ++index)
         {
-            if (arrayProp->Inner && FSGDynamicTextAssetSerializerBase::IsInstancedObjectProperty(arrayProp->Inner))
-            {
-                if (const FObjectProperty* innerObjProp = CastField<FObjectProperty>(arrayProp->Inner))
-                {
-                    FScriptArrayHelper arrayHelper(arrayProp, valuePtr);
-                    for (int32 i = 0; i < arrayHelper.Num(); ++i)
-                    {
-                        if (const UObject* element = innerObjProp->GetObjectPropertyValue(arrayHelper.GetRawPtr(i)))
-                        {
-                            OutClasses.Add(element->GetClass());
-                            CollectFromObject(element, OutClasses);
-                        }
-                    }
-                    continue;
-                }
-            }
+            CollectFromValue(arrayProp->Inner, arrayHelper.GetRawPtr(index), OutClasses);
         }
+        return;
+    }
 
-        // TSet of instanced objects
-        if (const FSetProperty* setProp = CastField<FSetProperty>(property))
+    if (const FSetProperty* setProp = CastField<FSetProperty>(Property))
+    {
+        FScriptSetHelper setHelper(setProp, ValuePtr);
+        for (FScriptSetHelper::FIterator itr = setHelper.CreateIterator(); itr; ++itr)
         {
-            if (setProp->ElementProp && FSGDynamicTextAssetSerializerBase::IsInstancedObjectProperty(setProp->ElementProp))
-            {
-                if (const FObjectProperty* elemObjProp = CastField<FObjectProperty>(setProp->ElementProp))
-                {
-                    FScriptSetHelper setHelper(setProp, valuePtr);
-                    for (int32 i = 0; i < setHelper.GetMaxIndex(); ++i)
-                    {
-                        if (setHelper.IsValidIndex(i))
-                        {
-                            if (const UObject* element = elemObjProp->GetObjectPropertyValue(setHelper.GetElementPtr(i)))
-                            {
-                                OutClasses.Add(element->GetClass());
-                                CollectFromObject(element, OutClasses);
-                            }
-                        }
-                    }
-                    continue;
-                }
-            }
+            CollectFromValue(setProp->ElementProp, setHelper.GetElementPtr(itr.GetInternalIndex()), OutClasses);
         }
+        return;
+    }
 
-        // TMap with instanced object values
-        if (const FMapProperty* mapProp = CastField<FMapProperty>(property))
+    if (const FMapProperty* mapProp = CastField<FMapProperty>(Property))
+    {
+        FScriptMapHelper mapHelper(mapProp, ValuePtr);
+        for (FScriptMapHelper::FIterator itr = mapHelper.CreateIterator(); itr; ++itr)
         {
-            if (mapProp->ValueProp && FSGDynamicTextAssetSerializerBase::IsInstancedObjectProperty(mapProp->ValueProp))
-            {
-                if (const FObjectProperty* valueObjProp = CastField<FObjectProperty>(mapProp->ValueProp))
-                {
-                    FScriptMapHelper mapHelper(mapProp, valuePtr);
-                    for (int32 i = 0; i < mapHelper.GetMaxIndex(); ++i)
-                    {
-                        if (mapHelper.IsValidIndex(i))
-                        {
-                            if (const UObject* element = valueObjProp->GetObjectPropertyValue(mapHelper.GetValuePtr(i)))
-                            {
-                                OutClasses.Add(element->GetClass());
-                                CollectFromObject(element, OutClasses);
-                            }
-                        }
-                    }
-                }
-            }
+            CollectFromValue(mapProp->ValueProp, mapHelper.GetValuePtr(itr.GetInternalIndex()), OutClasses);
         }
+        return;
+    }
+
+    if (const FStructProperty* structProp = CastField<FStructProperty>(Property))
+    {
+        CollectFromStruct(structProp->Struct, ValuePtr, OutClasses);
     }
 }
 
@@ -690,7 +791,12 @@ void FSGDynamicTextAssetSerializerBase::CollectInstancedObjectClasses(
     const UObject* Object,
     TSet<TObjectPtr<UClass>>& OutClasses)
 {
-    SGDynamicTextAssetSerializerBasePrivate::CollectFromObject(Object, OutClasses);
+    if (!Object)
+    {
+        return;
+    }
+
+    SGDynamicTextAssetSerializerBasePrivate::CollectFromStruct(Object->GetClass(), Object, OutClasses);
 }
 
 namespace SGDTASerializerBasePrivate

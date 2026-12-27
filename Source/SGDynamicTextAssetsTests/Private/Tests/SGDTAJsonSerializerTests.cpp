@@ -6,6 +6,7 @@
 #include "Core/SGDynamicTextAssetTypeId.h"
 #include "Management/SGDynamicTextAssetFileInfo.h"
 #include "Management/SGDynamicTextAssetRegistry.h"
+#include "Tests/SGDTAGameplayTagTestUtils.h"
 #include "Tests/SGDynamicTextAssetUnitTest.h"
 
 // Helper: Builds a valid JSON string with all required file information fields.
@@ -256,6 +257,9 @@ bool FSGDynamicTextAssetJsonSerializer_Roundtrip_PreservesProperties::RunTest(co
 	source->TestDamage = 123.456f;
 	source->TestName = TEXT("Longbow");
 	source->TestCount = 99;
+	source->TestGameplayTag = SGDTAGameplayTagTestUtils::MakeTag(TEXT("SGDTATest.Damage.Fire"));
+	source->TestGameplayTags.AddTag(SGDTAGameplayTagTestUtils::MakeTag(TEXT("SGDTATest.Damage.Ice")));
+	source->TestGameplayTags.AddTag(SGDTAGameplayTagTestUtils::MakeTag(TEXT("SGDTATest.Armor")));
 
 	FSGDynamicTextAssetJsonSerializer serializer;
 
@@ -276,6 +280,13 @@ bool FSGDynamicTextAssetJsonSerializer_Roundtrip_PreservesProperties::RunTest(co
 	TestEqual(TEXT("TestDamage should match"), target->TestDamage, 123.456f);
 	TestEqual(TEXT("TestName should match"), target->TestName, TEXT("Longbow"));
 	TestEqual(TEXT("TestCount should match"), target->TestCount, 99);
+	TestTrue(TEXT("TestGameplayTag should match"), target->TestGameplayTag == source->TestGameplayTag);
+	TestEqual(TEXT("TestGameplayTags count should match"), target->TestGameplayTags.Num(), 2);
+	for (const FGameplayTag& expectedTag : source->TestGameplayTags)
+	{
+		TestTrue(FString::Printf(TEXT("TestGameplayTags should contain '%s'"), *expectedTag.ToString()),
+			target->TestGameplayTags.HasTagExact(expectedTag));
+	}
 
 	return true;
 }

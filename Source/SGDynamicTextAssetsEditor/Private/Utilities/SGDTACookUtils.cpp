@@ -395,6 +395,24 @@ bool FSGDynamicTextAssetCookUtils::Internal_CookDynamicTextAssetFiles(
 
 	UE_LOG(LogSGDynamicTextAssetsEditor, Log, TEXT("FSGDynamicTextAssetCookUtils::CookDynamicTextAssetFiles: SourceFileCount(%d) to cook"), SourceFiles.Num());
 
+	// A manifest that cannot be used has no TypeIds or ClassIds, so a build made with it would not find its classes
+	if (const USGDynamicTextAssetRegistry* registry = USGDynamicTextAssetRegistry::Get())
+	{
+		const TArray<FString> unusableManifestPaths = registry->GetUnusableManifestPaths();
+		if (!unusableManifestPaths.IsEmpty())
+		{
+			for (const FString& unusableManifestPath : unusableManifestPaths)
+			{
+				OutErrors.Add(FString::Printf(TEXT("Manifest cannot be used: %s"), *unusableManifestPath));
+			}
+
+			UE_LOG(LogSGDynamicTextAssetsEditor, Error,
+				TEXT("FSGDynamicTextAssetCookUtils::CookDynamicTextAssetFiles: Nothing was cooked, because these manifests cannot be used: %s. Repair them or restore them from source control, restart the editor if it is open, then cook again."),
+				*FString::Join(unusableManifestPaths, TEXT(", ")));
+			return false;
+		}
+	}
+
 	// Validation pass: OutputDirectory is not touched until every file passes
 	int32 filesWithErrors = 0;
 	for (const FString& filePath : SourceFiles)
@@ -621,6 +639,7 @@ bool FSGDynamicTextAssetCookUtils::CopyTypeManifestsToCookedOutput(const FString
 
 	bool bSuccess = true;
 	int32 manifestsCopied = 0;
+	TArray<FString> unsavedClassNames;
 	for (const UClass* rootClass : rootClasses)
 	{
 		if (!rootClass)
@@ -653,14 +672,14 @@ bool FSGDynamicTextAssetCookUtils::CopyTypeManifestsToCookedOutput(const FString
 			continue;
 		}
 
-		// Source file is Content/_SGDynamicTextAssets/TypeManifests/{RootClassName}_TypeManifest.json
-		const FString sourceManifestPath = USGDynamicTextAssetRegistry::GetRootClassManifestFilePath(rootClass);
-		if (!platformFile.FileExists(*sourceManifestPath))
+		// The manifest in memory is what this cook used, so it is written instead of the source file, which can be missing
+		// or older. A source file that cannot be used leaves nothing in memory to write.
+		if (typeManifest->IsUnusable())
 		{
 			UE_LOG(LogSGDynamicTextAssetsEditor, Error,
-				TEXT("FSGDynamicTextAssetCookUtils::CopyTypeManifestsToCookedOutput: The type manifest File(%s) of RootClass(%s) does not exist"),
-				*sourceManifestPath, *rootClassName);
-			OutErrors.Add(FString::Printf(TEXT("Type manifest of %s not found: %s"), *rootClassName, *sourceManifestPath));
+				TEXT("FSGDynamicTextAssetCookUtils::CopyTypeManifestsToCookedOutput: RootClass(%s) has no TypeIds, because its type manifest File(%s) cannot be used"),
+				*rootClassName, *typeManifest->GetUnusableFilePath());
+			OutErrors.Add(FString::Printf(TEXT("Type manifest of %s cannot be used: %s"), *rootClassName, *typeManifest->GetUnusableFilePath()));
 			bSuccess = false;
 			continue;
 		}
@@ -670,17 +689,25 @@ bool FSGDynamicTextAssetCookUtils::CopyTypeManifestsToCookedOutput(const FString
 		if (!rootTypeId.IsValid())
 		{
 			UE_LOG(LogSGDynamicTextAssetsEditor, Error,
-				TEXT("FSGDynamicTextAssetCookUtils::CopyTypeManifestsToCookedOutput: RootClass(%s) has an invalid root TypeId, so its type manifest File(%s) cannot be copied"),
-				*rootClassName, *sourceManifestPath);
-			OutErrors.Add(FString::Printf(TEXT("Invalid root TypeId for %s, type manifest not copied: %s"), *rootClassName, *sourceManifestPath));
+				TEXT("FSGDynamicTextAssetCookUtils::CopyTypeManifestsToCookedOutput: RootClass(%s) has an invalid root TypeId, so its type manifest cannot be copied"),
+				*rootClassName);
+			OutErrors.Add(FString::Printf(TEXT("Invalid root TypeId for %s, type manifest not copied"), *rootClassName));
 			bSuccess = false;
 			continue;
 		}
 
 		const FString destManifestPath = FPaths::Combine(typeManifestsDir, rootTypeId.ToString() + TEXT(".json"));
-		if (platformFile.CopyFile(*destManifestPath, *sourceManifestPath))
+		FString manifestText;
+		const bool bIsCopied = typeManifest->ToJsonString(manifestText)
+			&& FFileHelper::SaveStringToFile(manifestText, *destManifestPath, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
+		if (bIsCopied)
 		{
 			manifestsCopied++;
+			for (const FSGDynamicTextAssetTypeManifestEntry& unsavedType : typeManifest->GetUnsavedTypes())
+			{
+				unsavedClassNames.AddUnique(unsavedType.ClassName);
+			}
+
 			UE_LOG(LogSGDynamicTextAssetsEditor, Log,
 				TEXT("  Copied type manifest: %s -> %s.json"), *rootClassName, *rootTypeId.ToString());
 		}
@@ -695,8 +722,8 @@ bool FSGDynamicTextAssetCookUtils::CopyTypeManifestsToCookedOutput(const FString
 			}
 
 			UE_LOG(LogSGDynamicTextAssetsEditor, Error,
-				TEXT("FSGDynamicTextAssetCookUtils::CopyTypeManifestsToCookedOutput: Failed to copy the type manifest of RootClass(%s) from File(%s) to File(%s)"),
-				*rootClassName, *sourceManifestPath, *destManifestPath);
+				TEXT("FSGDynamicTextAssetCookUtils::CopyTypeManifestsToCookedOutput: Failed to copy the type manifest of RootClass(%s) to File(%s)"),
+				*rootClassName, *destManifestPath);
 			OutErrors.Add(FString::Printf(TEXT("Failed to copy type manifest of %s to: %s"), *rootClassName, *destManifestPath));
 			bSuccess = false;
 		}
@@ -706,6 +733,13 @@ bool FSGDynamicTextAssetCookUtils::CopyTypeManifestsToCookedOutput(const FString
 	{
 		UE_LOG(LogSGDynamicTextAssetsEditor, Log,
 			TEXT("FSGDynamicTextAssetCookUtils: Copied %d type manifest(s) to _Generated/_TypeManifests/"), manifestsCopied);
+	}
+
+	if (!unsavedClassNames.IsEmpty())
+	{
+		UE_LOG(LogSGDynamicTextAssetsEditor, Warning,
+			TEXT("FSGDynamicTextAssetCookUtils::CopyTypeManifestsToCookedOutput: These classes have no saved TypeId, so every cook gives them a new one: %s. Open the editor once and submit the changed type manifests."),
+			*FString::Join(unsavedClassNames, TEXT(", ")));
 	}
 
 	return bSuccess;
@@ -1122,8 +1156,12 @@ void FSGDynamicTextAssetCookUtils::GatherSoftReferencesFromProperty(const FPrope
 
 		for (FScriptMapHelper::FIterator itr = mapHelper.CreateIterator(); itr; ++itr)
 		{
-			GatherSoftReferencesFromProperty(mapProp->KeyProp, mapHelper.GetKeyPtr(itr.GetInternalIndex()), OutPackageNames);
-			GatherSoftReferencesFromProperty(mapProp->ValueProp, mapHelper.GetValuePtr(itr.GetInternalIndex()), OutPackageNames);
+			// Pass the pair pointer, not GetKeyPtr/GetValuePtr. The key/value properties
+			// have internal offsets within the pair layout, so ContainerPtrToValuePtr
+			// applies that offset once. Using GetKeyPtr/GetValuePtr would double-offset.
+			const uint8* pairPtr = mapHelper.GetPairPtr(itr.GetInternalIndex());
+			GatherSoftReferencesFromProperty(mapProp->KeyProp, pairPtr, OutPackageNames);
+			GatherSoftReferencesFromProperty(mapProp->ValueProp, pairPtr, OutPackageNames);
 		}
 		return;
 	}

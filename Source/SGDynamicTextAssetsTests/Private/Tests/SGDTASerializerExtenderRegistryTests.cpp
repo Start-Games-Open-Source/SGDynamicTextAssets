@@ -9,6 +9,7 @@
 #include "HAL/FileManager.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
+#include "Misc/ScopeExit.h"
 
 namespace SGDTAExtenderRegistryTestHelpers
 {
@@ -456,6 +457,39 @@ bool FExtenderRegistry_BakeLoadBinary_MultiManifestRoundtrip::RunTest(const FStr
 					entryB->ClassName, TEXT("Object"));
 			}
 		}
+	}
+
+	// A source manifest that cannot be used fails the bake and gets no binary. The other manifests are still baked.
+	{
+		const FString sourceDir = FPaths::ConvertRelativePathToFull(
+			FPaths::Combine(FPaths::AutomationTransientDir(), TEXT("SGDTAExtenderBake_Unusable")));
+		const FString bakedDir = FPaths::Combine(sourceDir, TEXT("Baked"));
+		IFileManager::Get().MakeDirectory(*bakedDir, true);
+		ON_SCOPE_EXIT
+		{
+			IFileManager::Get().DeleteDirectory(*sourceDir, false, true);
+		};
+
+		FSGDTAExtenderManifest sourceB(keyB);
+		sourceB.AddExtender(idB, TSoftClassPtr<UObject>(UObject::StaticClass()));
+		TestTrue(TEXT("Setup should write the manifest of FrameworkBeta"),
+			sourceB.SaveToFile(FPaths::Combine(sourceDir, TEXT("DTA_FrameworkBeta_Extenders.dta.json"))));
+
+		const FString unusableFilePath = FPaths::Combine(sourceDir, TEXT("DTA_FrameworkAlpha_Extenders.dta.json"));
+		TestTrue(TEXT("Setup should write the broken manifest of FrameworkAlpha"),
+			FFileHelper::SaveStringToFile(TEXT("<<<<<<< HEAD\n{}"), *unusableFilePath));
+
+		// The first declaration that fits takes a message: the registry's Warning about the load, then the Errors of the load and the bake
+		AddExpectedErrorPlain(TEXT("Failed to load manifest from"), EAutomationExpectedErrorFlags::Contains, 1);
+		AddExpectedErrorPlain(unusableFilePath, EAutomationExpectedErrorFlags::Contains, 2);
+
+		FSGDTASerializerExtenderRegistry sourceRegistry;
+		TestTrue(TEXT("The manifest of FrameworkBeta should load"), sourceRegistry.LoadAllManifests(sourceDir));
+		TestFalse(TEXT("A manifest that cannot be used should fail the bake"), sourceRegistry.BakeAllManifests(bakedDir));
+		TestFalse(TEXT("No binary should be written for FrameworkAlpha"),
+			IFileManager::Get().FileExists(*FPaths::Combine(bakedDir, TEXT("DTA_FrameworkAlpha_Extenders.dta.bin"))));
+		TestTrue(TEXT("The binary of FrameworkBeta should be written"),
+			IFileManager::Get().FileExists(*FPaths::Combine(bakedDir, TEXT("DTA_FrameworkBeta_Extenders.dta.bin"))));
 	}
 
 	IFileManager::Get().DeleteDirectory(*TempDir, false, true);

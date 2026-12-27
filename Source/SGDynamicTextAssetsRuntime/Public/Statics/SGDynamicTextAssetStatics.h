@@ -567,12 +567,12 @@ public:
 
 	/**
 	 * Collects all soft object paths for a specific bundle.
-	 * Appends to OutPaths without clearing it first.
+	 * Appends to OutPaths without clearing it first. Null paths are skipped.
 	 *
 	 * @param BundleData The bundle data to query
 	 * @param BundleName The bundle to get paths for
 	 * @param OutPaths Array to append soft object paths to
-	 * @return True if the bundle was found and had entries
+	 * @return True if at least one path was added
 	 */
 	UFUNCTION(BlueprintPure, Category = "SG Dynamic Text Assets|Bundle")
 	static bool GetPathsForBundle(const FSGDynamicTextAssetBundleData& BundleData, FName BundleName, TArray<FSoftObjectPath>& OutPaths);

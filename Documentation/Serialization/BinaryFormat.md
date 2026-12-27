@@ -20,7 +20,7 @@ The cooked root path is defined by `FSGDynamicTextAssetFileManager::GetCookedDyn
 
 ### Cooking Settings
 
-The following settings on `USGDynamicTextAssetSettings` (Project Settings > Game > SG Dynamic Text Assets) control cooking behavior:
+The following settings on `USGDynamicTextAssetSettings` (Project Settings > Start Games > SG Dynamic Text Assets) control cooking behavior:
 
 | Setting | Default | Description |
 |---------|---------|-------------|

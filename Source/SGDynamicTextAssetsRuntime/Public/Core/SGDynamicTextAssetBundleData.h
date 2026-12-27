@@ -94,11 +94,11 @@ public:
 
 	/**
 	 * Collects all soft object paths for a specific bundle.
-	 * Appends to OutPaths without clearing it first.
+	 * Appends to OutPaths without clearing it first. Null paths are skipped.
 	 *
 	 * @param BundleName The bundle to get paths for
 	 * @param OutPaths Array to append soft object paths to
-	 * @return True if the bundle was found and had entries
+	 * @return True if at least one path was added
 	 */
 	bool GetPathsForBundle(FName BundleName, TArray<FSoftObjectPath>& OutPaths) const;
 

@@ -6,6 +6,7 @@
 #include "Core/SGDynamicTextAssetTypeId.h"
 #include "Management/SGDynamicTextAssetFileInfo.h"
 #include "Management/SGDynamicTextAssetRegistry.h"
+#include "Tests/SGDTAGameplayTagTestUtils.h"
 #include "Tests/SGDTAXmlUnitTest.h"
 
 // Helper utilities shared across XML serializer tests.
@@ -247,6 +248,45 @@ bool FSGDynamicTextAssetXmlSerializer_Roundtrip_PreservesBasicProperties::RunTes
 	source->TestMeshRef = FSoftObjectPath(TEXT("/Game/Test/SwordMesh.SwordMesh"));
 	const FSGDynamicTextAssetId referenceId(FGuid(0x11112222, 0x33334444, 0x55556666, 0x77778888));
 	source->TestRef.SetId(referenceId);
+	source->TestPreciseDoubles = { 0.33333333333333331, 123456.789, 1234567.5, 0.000000001, 2.9999999999999996, 1.5, 1e20 };
+	source->TestPreciseFloats = { 0.1f, 0.33333334f };
+	source->TestDescription = TEXT("Line one\nLine two");
+	source->TestStats.Note = TEXT("One  two");
+	source->TestTexts = {
+		TEXT("Line one\nLine two"),
+		TEXT("Line one\r\nLine two"),
+		TEXT("One\ttwo"),
+		TEXT("One  two"),
+		TEXT(" Leading"),
+		TEXT("Trailing "),
+		TEXT("   "),
+		TEXT("One&#10;two"),
+		TEXT("One two")
+	};
+	source->TestTextMap.Add(TEXT("Note"), TEXT("Line one\nLine two"));
+
+	// The value of each key is its place in the list, starting at 1
+	const TArray<FString> specialKeys = {
+		TEXT("Fire Sword"),
+		TEXT("Fire Axe"),
+		TEXT("Line\nBreak"),
+		TEXT(" Padded "),
+		TEXT(""),
+		TEXT("/Game/Test/Sword.Sword"),
+		TEXT("a<b"),
+		TEXT("a\"b"),
+		TEXT("A &lt; B"),
+		TEXT("R&D"),
+		TEXT("1"),
+		TEXT("Item")
+	};
+	for (int32 index = 0; index < specialKeys.Num(); ++index)
+	{
+		source->TestSpecialKeys.Add(specialKeys[index], index + 1);
+	}
+	source->TestGameplayTag = SGDTAGameplayTagTestUtils::MakeTag(TEXT("SGDTATest.Damage.Fire"));
+	source->TestGameplayTags.AddTag(SGDTAGameplayTagTestUtils::MakeTag(TEXT("SGDTATest.Damage.Ice")));
+	source->TestGameplayTags.AddTag(SGDTAGameplayTagTestUtils::MakeTag(TEXT("SGDTATest.Armor")));
 
 	FSGDynamicTextAssetXmlSerializer serializer;
 	FString xmlString;
@@ -264,8 +304,29 @@ bool FSGDynamicTextAssetXmlSerializer_Roundtrip_PreservesBasicProperties::RunTes
 	{
 		USGDynamicTextAssetXmlUnitTest* target = NewObject<USGDynamicTextAssetXmlUnitTest>();
 		bool bMigrated;
-		const bool bDeserialized = serializer.DeserializeProvider(xmlString, target, bMigrated);
+		bool bDeserialized = serializer.DeserializeProvider(xmlString, target, bMigrated);
 		TestTrue(TEXT("Populated row: deserialization should succeed"), bDeserialized);
+		if (!bDeserialized)
+		{
+			// One key that breaks the file must not hide the result of all other values
+			const TCHAR* breakingNames[] = { TEXT("<>"), TEXT("/Game/Test/Sword.Sword>"), TEXT("<a<b>"), TEXT("<a\"b>") };
+			TArray<FString> fileLines;
+			xmlString.ParseIntoArray(fileLines, TEXT("\n"), false);
+			fileLines.RemoveAll([&breakingNames](const FString& Line)
+			{
+				for (const TCHAR* breakingName : breakingNames)
+				{
+					if (Line.Contains(breakingName, ESearchCase::CaseSensitive))
+					{
+						return true;
+					}
+				}
+				return false;
+			});
+			target = NewObject<USGDynamicTextAssetXmlUnitTest>();
+			bDeserialized = serializer.DeserializeProvider(FString::Join(fileLines, TEXT("\n")), target, bMigrated);
+			TestTrue(TEXT("Populated row: deserialization without the keys that break the file should succeed"), bDeserialized);
+		}
 		if (bDeserialized)
 		{
 			TestEqual(TEXT("Populated ID should match"), target->GetDynamicTextAssetId(), testId);
@@ -321,6 +382,87 @@ bool FSGDynamicTextAssetXmlSerializer_Roundtrip_PreservesBasicProperties::RunTes
 			TestTrue(TEXT("Populated row: TestRef should be valid after XML round-trip"), target->TestRef.IsValid());
 			TestTrue(TEXT("Populated row: TestRef ID should match after XML round-trip"),
 				target->TestRef.GetId() == referenceId);
+
+			// Numbers are compared without a tolerance
+			TestEqual(TEXT("Populated row: TestPreciseDoubles count should match"),
+				target->TestPreciseDoubles.Num(), source->TestPreciseDoubles.Num());
+			for (int32 index = 0; index < source->TestPreciseDoubles.Num(); ++index)
+			{
+				if (target->TestPreciseDoubles.IsValidIndex(index))
+				{
+					TestTrue(FString::Printf(TEXT("Populated row: TestPreciseDoubles[%d] should be exactly %.17g, is %.17g"),
+						index, source->TestPreciseDoubles[index], target->TestPreciseDoubles[index]),
+						target->TestPreciseDoubles[index] == source->TestPreciseDoubles[index]);
+				}
+			}
+			TestEqual(TEXT("Populated row: TestPreciseFloats count should match"),
+				target->TestPreciseFloats.Num(), source->TestPreciseFloats.Num());
+			for (int32 index = 0; index < source->TestPreciseFloats.Num(); ++index)
+			{
+				if (target->TestPreciseFloats.IsValidIndex(index))
+				{
+					TestTrue(FString::Printf(TEXT("Populated row: TestPreciseFloats[%d] should be exactly %.17g, is %.17g"),
+						index, source->TestPreciseFloats[index], target->TestPreciseFloats[index]),
+						target->TestPreciseFloats[index] == source->TestPreciseFloats[index]);
+				}
+			}
+
+			// Texts are compared with upper and lower case and with all white space
+			const auto checkText = [this](const FString& What, const FString& Actual, const FString& Expected)
+			{
+				TestTrue(FString::Printf(TEXT("Populated row: %s should be '%s', is '%s'"), *What,
+					*Expected.ReplaceCharWithEscapedChar(), *Actual.ReplaceCharWithEscapedChar()),
+					Actual.Equals(Expected, ESearchCase::CaseSensitive));
+			};
+			checkText(TEXT("TestDescription"), target->TestDescription, source->TestDescription);
+			checkText(TEXT("TestStats.Note"), target->TestStats.Note, source->TestStats.Note);
+			checkText(TEXT("TestTextMap['Note']"), target->TestTextMap.FindRef(TEXT("Note")), source->TestTextMap.FindRef(TEXT("Note")));
+			TestEqual(TEXT("Populated row: TestTexts count should match"), target->TestTexts.Num(), source->TestTexts.Num());
+			for (int32 index = 0; index < source->TestTexts.Num(); ++index)
+			{
+				if (target->TestTexts.IsValidIndex(index))
+				{
+					checkText(FString::Printf(TEXT("TestTexts[%d]"), index), target->TestTexts[index], source->TestTexts[index]);
+				}
+			}
+
+			TestEqual(TEXT("Populated row: TestSpecialKeys count should match"),
+				target->TestSpecialKeys.Num(), source->TestSpecialKeys.Num());
+			for (int32 index = 0; index < specialKeys.Num(); ++index)
+			{
+				TestEqual(FString::Printf(TEXT("Populated row: the value of the key '%s' should match"),
+					*specialKeys[index].ReplaceCharWithEscapedChar()),
+					target->TestSpecialKeys.FindRef(specialKeys[index]), index + 1);
+			}
+
+			TestTrue(TEXT("Populated row: TestGameplayTag should match"), target->TestGameplayTag == source->TestGameplayTag);
+			TestEqual(TEXT("Populated row: TestGameplayTags count should match"), target->TestGameplayTags.Num(), 2);
+			for (const FGameplayTag& expectedTag : source->TestGameplayTags)
+			{
+				TestTrue(FString::Printf(TEXT("Populated row: TestGameplayTags should contain '%s'"), *expectedTag.ToString()),
+					target->TestGameplayTags.HasTagExact(expectedTag));
+			}
+		}
+
+		// Numbers whose text is already exact keep it, also without an exponent
+		const TCHAR* expectedFileTexts[] = {
+			TEXT("<TestCount>42.0</TestCount>"),
+			TEXT("<Item>1.5</Item>"),
+			TEXT("<Item>100000000000000000000.0</Item>"),
+
+			// Safe keys and texts look as before, and the others have their own form
+			TEXT("<speed>5.0</speed>"),
+			TEXT("<R&D>10.0</R&D>"),
+			TEXT("<1>11.0</1>"),
+			TEXT("<Item>12.0</Item>"),
+			TEXT("<Item>One two</Item>"),
+			TEXT("<Item key=\"Fire Sword\">1.0</Item>"),
+			TEXT("<Item>One &#32;two</Item>")
+		};
+		for (const TCHAR* expectedFileText : expectedFileTexts)
+		{
+			TestTrue(FString::Printf(TEXT("Populated row: the file should contain '%s'"), expectedFileText),
+				xmlString.Contains(expectedFileText, ESearchCase::CaseSensitive));
 		}
 	}
 
@@ -358,6 +500,47 @@ bool FSGDynamicTextAssetXmlSerializer_Roundtrip_PreservesBasicProperties::RunTes
 				sparseTarget->GetUserFacingId(), TEXT("thunder_hammer"));
 		}
 	}
+
+	// Last, because the checks above count the expected messages: a file of an older version with a key and a text
+	// that the load cuts gives one Warning, and none after someone repaired the file by hand
+	AddExpectedMessage(TEXT("old_sword.*2 keys, names or texts that the load cuts.*Fire Sword.*TestName"),
+		EAutomationExpectedMessageFlags::Contains, 1);
+	const FString oldXml = TEXT(
+		"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+		"<DynamicTextAsset>\n"
+		"    <sgFileInformation>\n"
+		"        <type>SGDynamicTextAssetXmlUnitTest</type>\n"
+		"        <version>1.0.0</version>\n"
+		"        <id>A1B2C3D4-E5F67890-ABCDEF12-34567890</id>\n"
+		"        <userfacingid>old_sword</userfacingid>\n"
+		"    </sgFileInformation>\n"
+		"    <data>\n"
+		"        <!-- <Not An Element>  </Not An Element> -->\n"
+		"        <TestAttributes>\n"
+		"            <Fire Sword>5.0</Fire Sword>\n"
+		"        </TestAttributes>\n"
+		"        <TestName>Line one\nLine two</TestName>\n"
+		"        <TestTags>\n"
+		"        </TestTags>\n"
+		"    </data>\n"
+		"</DynamicTextAsset>\n");
+	USGDynamicTextAssetXmlUnitTest* oldTarget = NewObject<USGDynamicTextAssetXmlUnitTest>();
+	bool bOldMigrated = false;
+	TestTrue(TEXT("Old file: deserialization should succeed"),
+		serializer.DeserializeProvider(oldXml, oldTarget, bOldMigrated));
+
+	const FString repairedXml = oldXml
+		.Replace(TEXT("<Fire Sword>5.0</Fire Sword>"), TEXT("<Item key=\"Fire Sword\">5.0</Item>"), ESearchCase::CaseSensitive)
+		.Replace(TEXT("Line one\nLine two"), TEXT("Line one&#10;Line two"), ESearchCase::CaseSensitive);
+	USGDynamicTextAssetXmlUnitTest* repairedTarget = NewObject<USGDynamicTextAssetXmlUnitTest>();
+	TestTrue(TEXT("Repaired file: deserialization should succeed"),
+		serializer.DeserializeProvider(repairedXml, repairedTarget, bOldMigrated));
+	TestEqual(TEXT("Repaired file: TestAttributes count should match"), repairedTarget->TestAttributes.Num(), 1);
+	TestEqual(TEXT("Repaired file: the value of the key 'Fire Sword' should match"),
+		repairedTarget->TestAttributes.FindRef(TEXT("Fire Sword")), 5);
+	TestTrue(FString::Printf(TEXT("Repaired file: TestName should have two lines, is '%s'"),
+		*repairedTarget->TestName.ReplaceCharWithEscapedChar()),
+		repairedTarget->TestName.Equals(TEXT("Line one\nLine two"), ESearchCase::CaseSensitive));
 
 	return true;
 }

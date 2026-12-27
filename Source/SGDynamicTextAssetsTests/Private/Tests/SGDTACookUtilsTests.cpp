@@ -18,7 +18,11 @@
 #include "Settings/ProjectPackagingSettings.h"
 #include "Settings/SGDTASettings.h"
 #include "Statics/SGDTAConstants.h"
+#include "Tests/SGDTABundleTestTypes.h"
+#include "Tests/SGDTAInstancedTestTypes.h"
+#include "Tests/SGDTAManifestTestScope.h"
 #include "Tests/SGDynamicTextAssetUnitTest.h"
+#include "UObject/UnrealType.h"
 #include "Utilities/SGDTACookUtils.h"
 
 namespace SGDTACookUtilsTestUtils
@@ -116,6 +120,23 @@ namespace SGDTACookUtilsTestUtils
 		const FString path = FPaths::Combine(Directory, Id.ToString() + SGDynamicTextAssetConstants::BINARY_FILE_EXTENSION);
 		Test.TestTrue(FString::Printf(TEXT("Setup: the binary %s should be written"), *Id.ToString()), FFileHelper::SaveStringToFile(Content, *path));
 		return path;
+	}
+
+	/** Returns a soft reference to the path. The asset does not have to exist. */
+	TSoftObjectPtr<UObject> MakeSoftRef(const TCHAR* Path)
+	{
+		return TSoftObjectPtr<UObject>(FSoftObjectPath(Path));
+	}
+
+	/** Checks that a property walk found the expected packages and no other. */
+	void CheckPackageNames(FAutomationTestBase& Test, const TCHAR* CaseName, const TSet<FName>& PackageNames, const TArray<FName>& ExpectedNames)
+	{
+		const FString foundNames = FString::JoinBy(PackageNames, TEXT(", "), [](const FName& Name) { return Name.ToString(); });
+		Test.TestEqual(FString::Printf(TEXT("%s: number of packages (found: %s)"), CaseName, *foundNames), PackageNames.Num(), ExpectedNames.Num());
+		for (const FName& expectedName : ExpectedNames)
+		{
+			Test.TestTrue(FString::Printf(TEXT("%s: %s should be found"), CaseName, *expectedName.ToString()), PackageNames.Contains(expectedName));
+		}
 	}
 }
 
@@ -1103,7 +1124,8 @@ bool FSGDTACookUtils_ClassFilter_DuplicateIdSameClassKeepsLast::RunTest(const FS
 }
 
 /**
- * Test: the type-manifest copy writes the base root's manifest as _TypeManifests/{RootTypeId}.json, loadable with the same root TypeId
+ * Test: the type-manifest copy writes the base root's manifest as _TypeManifests/{RootTypeId}.json, loadable with the same root TypeId.
+ * It writes the manifest in memory, so a class whose TypeId is not saved keeps the TypeId that the cook used, and is named in one Warning.
  */
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 	FSGDTACookUtils_TypeManifestCopy_WritesRootManifest,
@@ -1136,11 +1158,44 @@ bool FSGDTACookUtils_TypeManifestCopy_WritesRootManifest::RunTest(const FString&
 
 	IFileManager::Get().DeleteDirectory(*generatedDir, false, true);
 
+	// Like a cook of a project whose source manifest does not have the root class yet: it gets a TypeId that this process may not save
+	FSGDTAManifestTestScope scope(TEXT("CookFromMemory"));
+	scope.SetCanSaveManifests(false);
+
+	const FString sourceFilePath = scope.MakeTypeManifestPath(TEXT("Source"));
+	if (!TestTrue(TEXT("Setup: the source manifest should be written"),
+		FFileHelper::SaveStringToFile(FSGDTAManifestTestScope::MakeTypeManifestText(TEXT("SGDTAMissingTestClass")), *sourceFilePath)))
+	{
+		return false;
+	}
+	scope.SyncTypeManifests(FPaths::GetPath(sourceFilePath));
+
+	const FSGDynamicTextAssetTypeManifest* memoryManifest = registry->GetManifestForRootClass(USGDynamicTextAsset::StaticClass());
+	if (!TestNotNull(TEXT("The sync should make a type manifest in memory"), memoryManifest))
+	{
+		return false;
+	}
+
+	AddExpectedErrorPlain(TEXT("Open the editor once"), EAutomationExpectedErrorFlags::Contains, 1);
+
+	const FSGDynamicTextAssetTypeId memoryRootTypeId = memoryManifest->GetRootTypeId();
+	const FString cookedDir = scope.MakePath(TEXT("Cooked"));
+	TArray<FString> memoryErrors;
+	TestTrue(TEXT("A TypeId that is not saved should not fail the type-manifest copy"),
+		FSGDynamicTextAssetCookUtils::CopyTypeManifestsToCookedOutput(cookedDir, memoryErrors));
+	TestTrue(TEXT("A TypeId that is not saved should add no error"), memoryErrors.IsEmpty());
+
+	FSGDynamicTextAssetTypeManifest cookedManifest;
+	TestTrue(TEXT("The manifest written from memory should load"),
+		cookedManifest.LoadFromFile(FPaths::Combine(cookedDir, TEXT("_TypeManifests"), memoryRootTypeId.ToString() + TEXT(".json"))));
+	TestTrue(TEXT("The manifest written from memory should have the root TypeId of this session"), cookedManifest.GetRootTypeId() == memoryRootTypeId);
+
 	return true;
 }
 
 /**
- * Test: a directory blocking _TypeManifests/{RootTypeId}.json makes the type-manifest copy fail with one error naming the root class
+ * Test: a directory blocking _TypeManifests/{RootTypeId}.json makes the type-manifest copy fail with one error naming the root class.
+ * A type manifest that cannot be used fails it too, with one error naming the file, and writes nothing.
  */
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 	FSGDTACookUtils_TypeManifestCopy_BlockedDestinationFails,
@@ -1174,6 +1229,31 @@ bool FSGDTACookUtils_TypeManifestCopy_BlockedDestinationFails::RunTest(const FSt
 	}
 
 	IFileManager::Get().DeleteDirectory(*generatedDir, false, true);
+
+	// A source manifest with a merge conflict marker
+	FSGDTAManifestTestScope scope(TEXT("CookUnusable"));
+	const FString sourceFilePath = scope.MakeTypeManifestPath(TEXT("Source"));
+	const FString sourceText = TEXT("<<<<<<< HEAD\n") + FSGDTAManifestTestScope::MakeTypeManifestText(USGDynamicTextAsset::StaticClass()->GetName());
+	if (!TestTrue(TEXT("Setup: the unusable source manifest should be written"), FFileHelper::SaveStringToFile(sourceText, *sourceFilePath)))
+	{
+		return false;
+	}
+
+	// The load names the file, and the type-manifest copy names it again
+	AddExpectedErrorPlain(sourceFilePath, EAutomationExpectedErrorFlags::Contains, 2);
+	scope.SyncTypeManifests(FPaths::GetPath(sourceFilePath));
+
+	const FString cookedDir = scope.MakePath(TEXT("Cooked"));
+	TArray<FString> unusableErrors;
+	TestFalse(TEXT("A type manifest that cannot be used should fail the type-manifest copy"),
+		FSGDynamicTextAssetCookUtils::CopyTypeManifestsToCookedOutput(cookedDir, unusableErrors));
+	TestEqual(TEXT("A type manifest that cannot be used should add exactly one error"), unusableErrors.Num(), 1);
+	TestTrue(TEXT("The error should name the file"),
+		unusableErrors.ContainsByPredicate([&sourceFilePath](const FString& Error) { return Error.Contains(sourceFilePath); }));
+
+	TArray<FString> cookedFiles;
+	IFileManager::Get().FindFilesRecursive(cookedFiles, *cookedDir, TEXT("*.json"), true, false);
+	TestEqual(TEXT("No type manifest should be written for it"), cookedFiles.Num(), 0);
 
 	return true;
 }
@@ -1258,3 +1338,90 @@ bool FSGDTACookUtils_TypeManifestCopy_CookFailsWhenCopyFails::RunTest(const FStr
 
 	return true;
 }
+
+#if WITH_DEV_AUTOMATION_TESTS
+
+/** Gives a test access to the private property walker of the cook, so it can walk one object in memory. */
+class FSGDTACookUtilsTestAccess
+{
+public:
+
+	/**
+	 * Walks every property of an object, as the cook does for each DTA file.
+	 *
+	 * @param Object The object to walk
+	 * @return Package names of the soft references found
+	 */
+	static TSet<FName> GatherSoftReferences(const UObject& Object)
+	{
+		TSet<FName> packageNames;
+		for (TFieldIterator<FProperty> propertyItr(Object.GetClass()); propertyItr; ++propertyItr)
+		{
+			FSGDynamicTextAssetCookUtils::GatherSoftReferencesFromProperty(*propertyItr, &Object, packageNames);
+		}
+		return packageNames;
+	}
+};
+
+/**
+ * Test: the cook's property walk finds the soft references in the values of a map, directly and inside instanced objects, and nothing else.
+ * The first case is a control: it has soft references in map keys, arrays, sets and structs, but none in a map value.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FSGDTACookUtils_SoftReferencesInMapValues,
+	"Plugins.StartGames.SGDynamicTextAssets.Editor.Cook.CookUtils.SoftReferencesInMapValues",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FSGDTACookUtils_SoftReferencesInMapValues::RunTest(const FString& Parameters)
+{
+	using namespace SGDTACookUtilsTestUtils;
+
+	// Map keys, arrays, sets and structs
+	{
+		USGDTABundleTestMapKeyAsset* asset = NewObject<USGDTABundleTestMapKeyAsset>();
+		asset->MapKeyRefs.Add(MakeSoftRef(TEXT("/Game/SoftRefTest/Key0.Key0")), 0);
+		asset->MapKeyRefs.Add(MakeSoftRef(TEXT("/Game/SoftRefTest/Key1.Key1")), 1);
+		asset->ArrayRefs.Add(MakeSoftRef(TEXT("/Game/SoftRefTest/Array0.Array0")));
+		asset->ArrayRefs.Add(MakeSoftRef(TEXT("/Game/SoftRefTest/Array1.Array1")));
+		asset->SetRefs.Add(MakeSoftRef(TEXT("/Game/SoftRefTest/Set0.Set0")));
+		asset->SetRefs.Add(MakeSoftRef(TEXT("/Game/SoftRefTest/Set1.Set1")));
+		asset->StructWithBundle.StructSoftRef = MakeSoftRef(TEXT("/Game/SoftRefTest/Struct.Struct"));
+
+		CheckPackageNames(*this, TEXT("Map keys, arrays, sets and structs"), FSGDTACookUtilsTestAccess::GatherSoftReferences(*asset),
+			{
+				TEXT("/Game/SoftRefTest/Key0"), TEXT("/Game/SoftRefTest/Key1"),
+				TEXT("/Game/SoftRefTest/Array0"), TEXT("/Game/SoftRefTest/Array1"),
+				TEXT("/Game/SoftRefTest/Set0"), TEXT("/Game/SoftRefTest/Set1"),
+				TEXT("/Game/SoftRefTest/Struct")
+			});
+	}
+
+	// Soft references as map values. The null entry adds no package.
+	{
+		USGDTABundleTestDynamicTextAsset* asset = NewObject<USGDTABundleTestDynamicTextAsset>();
+		asset->MapRefs.Add(FName(TEXT("Key0")), MakeSoftRef(TEXT("/Game/SoftRefTest/Value0.Value0")));
+		asset->MapRefs.Add(FName(TEXT("Key1")), MakeSoftRef(TEXT("/Game/SoftRefTest/Value1.Value1")));
+		asset->MapRefs.Add(FName(TEXT("KeyNull")), TSoftObjectPtr<UObject>());
+
+		CheckPackageNames(*this, TEXT("Soft references as map values"), FSGDTACookUtilsTestAccess::GatherSoftReferences(*asset),
+			{ TEXT("/Game/SoftRefTest/Value0"), TEXT("/Game/SoftRefTest/Value1") });
+	}
+
+	// Instanced objects as map values, each with a soft reference
+	{
+		USGDTATestInstancedOwnerDTA* asset = NewObject<USGDTATestInstancedOwnerDTA>();
+		USGDTATestInstancedWithSoftRef* firstObject = NewObject<USGDTATestInstancedWithSoftRef>(asset);
+		firstObject->SoftRef = MakeSoftRef(TEXT("/Game/SoftRefTest/Instanced0.Instanced0"));
+		USGDTATestInstancedWithSoftRef* secondObject = NewObject<USGDTATestInstancedWithSoftRef>(asset);
+		secondObject->SoftRef = MakeSoftRef(TEXT("/Game/SoftRefTest/Instanced1.Instanced1"));
+		asset->InstancedMap.Add(TEXT("FirstInstancedEntry"), firstObject);
+		asset->InstancedMap.Add(TEXT("SecondInstancedEntry"), secondObject);
+
+		CheckPackageNames(*this, TEXT("Instanced objects as map values"), FSGDTACookUtilsTestAccess::GatherSoftReferences(*asset),
+			{ TEXT("/Game/SoftRefTest/Instanced0"), TEXT("/Game/SoftRefTest/Instanced1") });
+	}
+
+	return true;
+}
+
+#endif // WITH_DEV_AUTOMATION_TESTS

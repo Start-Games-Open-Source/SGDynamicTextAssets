@@ -196,10 +196,12 @@ public:
 
     /**
      * Loads a dynamic text asset from a file path asynchronously.
-     * The callback is invoked on the game thread when loading completes.
+     * The callback runs exactly once on the game thread, also when the load fails or the subsystem is gone.
+     * It runs before this function returns when FilePath is empty.
      *
      * @param FilePath Absolute path to the JSON file
-     * @param DynamicTextAssetClass The expected class of the dynamic text asset
+     * @param DynamicTextAssetClass The expected class of the dynamic text asset. Null takes the class from the
+     *        file's metadata, and the load fails if that class cannot be found.
      * @param OnComplete Callback invoked with the loaded provider (or empty on failure)
      */
     void LoadDynamicTextAssetFromFileAsync(const FString& FilePath, UClass* DynamicTextAssetClass, FOnDynamicTextAssetLoaded OnComplete);
@@ -223,9 +225,11 @@ public:
     /**
      * Loads a dynamic text asset asynchronously using its Id.
      * Performs a file system search to find the file path first.
+     * The callback runs exactly once on the game thread, also when the load fails or the subsystem is gone.
+     * It runs before this function returns when the Id is invalid or already cached.
      *
      * @param Id The unique identifier of the dynamic text asset
-     * @param ClassHint Optional class hint to speed up file search
+     * @param ClassHint Optional class hint to speed up file search. Null takes the class from the file's metadata.
      * @param OnComplete Callback invoked with the loaded provider (or empty on failure)
      */
     void LoadDynamicTextAssetAsync(const FSGDynamicTextAssetId& Id, const UClass* ClassHint, FOnDynamicTextAssetLoaded OnComplete);
@@ -266,7 +270,7 @@ public:
      *
      * @param BundleName The bundle name to load across all cached DTAs
      * @param OnComplete Callback invoked when all assets are loaded
-     * @return Number of DTAs that had matching bundles
+     * @return Number of DTAs that had at least one path to load
      */
     int32 LoadSGDTAssetBundleForAll(FName BundleName,
         FStreamableDelegate OnComplete = FStreamableDelegate());
@@ -443,7 +447,7 @@ private:
      * Creates/deserializes the object, adds it to cache, and invokes the completion delegate.
      *
      * @param FilePath          Absolute path to the source file
-     * @param ClassPtr          Class to instantiate for the dynamic text asset
+     * @param ClassPtr          Class to instantiate for the dynamic text asset, or null to take it from the file's metadata
      * @param TextPayload      Text payload read on the background thread (decompressed if binary)
      * @param SerializerFormat  Format from binary header (valid) or default-constructed for plain text files
      * @param bReadSuccess      True if the file read succeeded

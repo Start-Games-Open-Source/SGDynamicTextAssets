@@ -10,6 +10,8 @@
 #include "Dom/JsonValue.h"
 #include "Dom/JsonObject.h"
 #include "Internationalization/Regex.h"
+#include "Serialization/SGDTANumberText.h"
+#include "Serialization/SGDTAXmlText.h"
 #include "Statics/SGDTASlateStyles.h"
 #include "UObject/TextProperty.h"
 #include "UObject/UnrealType.h"
@@ -26,26 +28,13 @@ namespace FSGDynamicTextAssetXmlSerializerInternals
     /** Escapes a string value for safe embedding in XML text content. */
     FString XmlEscape(const FString& Value)
     {
-        FString result = Value;
-        result.ReplaceInline(TEXT("&"),  TEXT("&amp;"),  ESearchCase::CaseSensitive);
-        result.ReplaceInline(TEXT("<"),  TEXT("&lt;"),   ESearchCase::CaseSensitive);
-        result.ReplaceInline(TEXT(">"),  TEXT("&gt;"),   ESearchCase::CaseSensitive);
-        result.ReplaceInline(TEXT("\""), TEXT("&quot;"), ESearchCase::CaseSensitive);
-        result.ReplaceInline(TEXT("'"),  TEXT("&apos;"), ESearchCase::CaseSensitive);
-        return result;
+        return SGDTAXmlText::Escape(Value);
     }
 
     /** Unescapes XML text content back to a plain string. */
     FString XmlUnescape(const FString& Value)
     {
-        FString result = Value;
-        // Order matters: &amp; must be last to avoid double-unescaping
-        result.ReplaceInline(TEXT("&lt;"),   TEXT("<"),  ESearchCase::CaseSensitive);
-        result.ReplaceInline(TEXT("&gt;"),   TEXT(">"),  ESearchCase::CaseSensitive);
-        result.ReplaceInline(TEXT("&quot;"), TEXT("\""), ESearchCase::CaseSensitive);
-        result.ReplaceInline(TEXT("&apos;"), TEXT("'"),  ESearchCase::CaseSensitive);
-        result.ReplaceInline(TEXT("&amp;"),  TEXT("&"),  ESearchCase::CaseSensitive);
-        return result;
+        return SGDTAXmlText::Unescape(Value);
     }
 
     /** Returns a string of spaces for indentation at the given depth (4 spaces per level). */
@@ -62,17 +51,21 @@ namespace FSGDynamicTextAssetXmlSerializerInternals
      * Leaf values (string, number, bool, null) are rendered as text content.
      *
      * @param OutXml  Accumulator string being built
-     * @param Tag     XML element name for this value
+     * @param Name    Name of this value: a property, a map key, or Item in a list
      * @param Value   The JSON value to render
      * @param Depth   Current indentation depth
      */
-    void JsonValueToXmlElement(FString& OutXml, const FString& Tag, const TSharedPtr<FJsonValue>& Value, int32 Depth)
+    void JsonValueToXmlElement(FString& OutXml, const FString& Name, const TSharedPtr<FJsonValue>& Value, int32 Depth)
     {
         const FString indent = Indent(Depth);
 
+        // The only place that chooses between <Fire> and <Item key="Fire Sword">
+        FString endTag;
+        const FString startTag = SGDTAXmlText::MakeStartTag(Name, endTag);
+
         if (!Value.IsValid() || Value->Type == EJson::Null)
         {
-            OutXml += FString::Printf(TEXT("%s<%s/>\n"), *indent, *Tag);
+            OutXml += FString::Printf(TEXT("%s<%s/>\n"), *indent, *startTag);
             return;
         }
 
@@ -80,38 +73,37 @@ namespace FSGDynamicTextAssetXmlSerializerInternals
         {
             case EJson::String:
             {
-                OutXml += FString::Printf(TEXT("%s<%s>%s</%s>\n"), *indent, *Tag, *XmlEscape(Value->AsString()), *Tag);
+                OutXml += FString::Printf(TEXT("%s<%s>%s</%s>\n"), *indent, *startTag, *XmlEscape(Value->AsString()), *endTag);
                 break;
             }
             case EJson::Number:
             {
-                // SanitizeFloat trims trailing zeros while preserving enough precision
-                OutXml += FString::Printf(TEXT("%s<%s>%s</%s>\n"), *indent, *Tag, *FString::SanitizeFloat(Value->AsNumber()), *Tag);
+                OutXml += FString::Printf(TEXT("%s<%s>%s</%s>\n"), *indent, *startTag, *SGDTANumberText::ToExactText(Value->AsNumber()), *endTag);
                 break;
             }
             case EJson::Boolean:
             {
-                OutXml += FString::Printf(TEXT("%s<%s>%s</%s>\n"), *indent, *Tag, Value->AsBool() ? TEXT("true") : TEXT("false"), *Tag);
+                OutXml += FString::Printf(TEXT("%s<%s>%s</%s>\n"), *indent, *startTag, Value->AsBool() ? TEXT("true") : TEXT("false"), *endTag);
                 break;
             }
             case EJson::Object:
             {
-                OutXml += FString::Printf(TEXT("%s<%s>\n"), *indent, *Tag);
+                OutXml += FString::Printf(TEXT("%s<%s>\n"), *indent, *startTag);
                 for (const TPair<FString, TSharedPtr<FJsonValue>>& field : Value->AsObject()->Values)
                 {
                     JsonValueToXmlElement(OutXml, field.Key, field.Value, Depth + 1);
                 }
-                OutXml += FString::Printf(TEXT("%s</%s>\n"), *indent, *Tag);
+                OutXml += FString::Printf(TEXT("%s</%s>\n"), *indent, *endTag);
                 break;
             }
             case EJson::Array:
             {
-                OutXml += FString::Printf(TEXT("%s<%s>\n"), *indent, *Tag);
+                OutXml += FString::Printf(TEXT("%s<%s>\n"), *indent, *startTag);
                 for (const TSharedPtr<FJsonValue>& item : Value->AsArray())
                 {
                     JsonValueToXmlElement(OutXml, TEXT("Item"), item, Depth + 1);
                 }
-                OutXml += FString::Printf(TEXT("%s</%s>\n"), *indent, *Tag);
+                OutXml += FString::Printf(TEXT("%s</%s>\n"), *indent, *endTag);
                 break;
             }
             default:
@@ -120,6 +112,8 @@ namespace FSGDynamicTextAssetXmlSerializerInternals
             }
         }
     }
+
+    TSharedPtr<FJsonValue> XmlNodeToInstancedObjectJsonValue(const FXmlNode* Node);
 
     /**
      * Recursively converts an FXmlNode to a FJsonValue, using the property type to
@@ -165,6 +159,22 @@ namespace FSGDynamicTextAssetXmlSerializerInternals
         }
         if (FObjectPropertyBase* objProp = CastField<FObjectPropertyBase>(Property))
         {
+            // The child elements of an instanced object are its class and its values. Without them, its text is enough.
+            if (FSGDynamicTextAssetSerializerBase::IsInstancedObjectProperty(Property))
+            {
+                if (CastField<FObjectProperty>(Property) && !Node->GetChildrenNodes().IsEmpty())
+                {
+                    const TSharedPtr<FJsonValue> objectValue = XmlNodeToInstancedObjectJsonValue(Node);
+                    if (objectValue.IsValid() && !objectValue->IsNull())
+                    {
+                        return objectValue;
+                    }
+
+                    // Without a value, the container would leave the entry out
+                    return MakeShared<FJsonValueString>(TEXT("None"));
+                }
+            }
+
             // Soft object/class references serialize as asset path strings
             return MakeShared<FJsonValueString>(XmlUnescape(Node->GetContent()));
         }
@@ -197,42 +207,45 @@ namespace FSGDynamicTextAssetXmlSerializerInternals
         }
         if (FMapProperty* mapProp = CastField<FMapProperty>(Property))
         {
-            // TMap serializes as a JSON object: child element tag is the key, content is the value
+            // TMap serializes as a JSON object: the name of the child element is the key, its content is the value
             TSharedRef<FJsonObject> obj = MakeShared<FJsonObject>();
             for (const FXmlNode* child : Node->GetChildrenNodes())
             {
                 TSharedPtr<FJsonValue> entryValue = XmlNodeToJsonValue(child, mapProp->ValueProp);
                 if (entryValue.IsValid())
                 {
-                    obj->SetField(child->GetTag(), entryValue);
+                    obj->SetField(SGDTAXmlText::GetElementName(*child), entryValue);
                 }
             }
             return MakeShared<FJsonValueObject>(obj);
         }
         if (FStructProperty* structProp = CastField<FStructProperty>(Property))
         {
-            // If the struct has custom text serialization, FJsonObjectConverter::UPropertyToJsonValue
-            // called ExportTextItem() during serialization and stored the value as plain text content
-            // (not child elements). Return FJsonValueString so FJsonObjectConverter::JsonValueToUProperty
-            // correctly calls ImportTextItem() on the deserialization side.
+            // A struct with its own text export is plain text content without child elements.
+            // Return FJsonValueString so FJsonObjectConverter::JsonValueToUProperty calls ImportTextItem().
             // Example: FSGDynamicTextAssetRef serializes as a bare GUID string, not nested XML children.
+            // A struct can also have a text import but no text export, for example FGameplayTag.
+            // Then the file has its members as child elements, and they are read below.
             const UScriptStruct::ICppStructOps* CppStructOps = structProp->Struct->GetCppStructOps();
-            if (CppStructOps && CppStructOps->HasImportTextItem())
+            if (CppStructOps && CppStructOps->HasImportTextItem() && Node->GetChildrenNodes().IsEmpty())
             {
                 return MakeShared<FJsonValueString>(XmlUnescape(Node->GetContent()));
             }
 
-            // Generic struct: reconstruct a JSON object from named child elements
+            // Generic struct: reconstruct a JSON object from named child elements.
+            // The authored name is the one in the file. For a C++ struct it is the name of the property,
+            // but a member of a Blueprint struct has a longer internal name.
             TSharedRef<FJsonObject> obj = MakeShared<FJsonObject>();
             for (TFieldIterator<FProperty> propIt(structProp->Struct); propIt; ++propIt)
             {
                 FProperty* fieldProp = *propIt;
-                if (const FXmlNode* fieldNode = Node->FindChildNode(fieldProp->GetName()))
+                const FString fieldName = fieldProp->GetAuthoredName();
+                if (const FXmlNode* fieldNode = SGDTAXmlText::FindChildByName(*Node, fieldName))
                 {
                     TSharedPtr<FJsonValue> fieldValue = XmlNodeToJsonValue(fieldNode, fieldProp);
                     if (fieldValue.IsValid())
                     {
-                        obj->SetField(fieldProp->GetName(), fieldValue);
+                        obj->SetField(fieldName, fieldValue);
                     }
                 }
             }
@@ -268,8 +281,20 @@ namespace FSGDynamicTextAssetXmlSerializerInternals
             return MakeShared<FJsonValueNull>();
         }
 
+        // Only text: None for an empty entry, or the path of an object that was not saved
+        if (children.IsEmpty())
+        {
+            return MakeShared<FJsonValueString>(XmlUnescape(Node->GetContent()));
+        }
+
         // Read class name from the reserved key child element
         const FXmlNode* classNode = Node->FindChildNode(FSGDynamicTextAssetSerializerBase::INSTANCED_OBJECT_CLASS_KEY);
+        if (!classNode)
+        {
+            // Older versions wrote another key
+            classNode = Node->FindChildNode(FSGDynamicTextAssetSerializerBase::LEGACY_INSTANCED_OBJECT_CLASS_KEY);
+        }
+
         if (!classNode)
         {
             UE_LOG(LogSGDynamicTextAssetsRuntime, Warning,
@@ -305,7 +330,7 @@ namespace FSGDynamicTextAssetXmlSerializerInternals
         for (TFieldIterator<FProperty> propIt(resolvedClass); propIt; ++propIt)
         {
             FProperty* subProp = *propIt;
-            const FXmlNode* subNode = Node->FindChildNode(subProp->GetName());
+            const FXmlNode* subNode = SGDTAXmlText::FindChildByName(*Node, subProp->GetName());
             if (!subNode)
             {
                 continue;
@@ -554,7 +579,7 @@ bool FSGDynamicTextAssetXmlSerializer::SerializeProvider(const ISGDynamicTextAss
                     FScriptMapHelper mapHelper(mapProp, valuePtr);
                     TSharedRef<FJsonObject> mapObject = MakeShared<FJsonObject>();
 
-                    for (int32 i = 0; i < mapHelper.Num(); ++i)
+                    for (int32 i = 0; i < mapHelper.GetMaxIndex(); ++i)
                     {
                         if (mapHelper.IsValidIndex(i))
                         {
@@ -757,6 +782,20 @@ bool FSGDynamicTextAssetXmlSerializer::DeserializeProvider(const FString& InStri
             TEXT("FSGDynamicTextAssetXmlSerializer::DeserializeProvider: Provider(%s) has file major version fileVersion Major(%d) which is newer than class currentVersion Major(%d). Loading with best-effort."),
             *OutProvider->GetDynamicTextAssetId().ToString(), fileVersion.Major, currentVersion.Major);
     }
+#if WITH_EDITOR
+    // The parser has already cut these names and texts, so only the text of the file still has them
+    const TArray<FString> cutElements = SGDTAXmlText::FindCutElements(InString);
+    if (!cutElements.IsEmpty())
+    {
+        constexpr int32 maxNamedElements = 10;
+        const TArray<FString> namedElements(cutElements.GetData(), FMath::Min(cutElements.Num(), maxNamedElements));
+        UE_LOG(LogSGDynamicTextAssetsRuntime, Warning,
+            TEXT("FSGDynamicTextAssetXmlSerializer::DeserializeProvider: DTA(%s, %s): the file has %d keys, names or texts that the load cuts: %s%s. Repair them in the file before you save this DTA: write a key or a name as <Item key=\"Fire Sword\">, and in a text a line break as &#10;, a tab as &#9; and each further space as &#32;"),
+            *OutProvider->GetDynamicTextAssetId().ToString(), *OutProvider->GetUserFacingId(), cutElements.Num(),
+            *FString::Join(namedElements, TEXT(", ")), cutElements.Num() > maxNamedElements ? TEXT(", ...") : TEXT(""));
+    }
+#endif
+
     // Pre-deserialize: let the extender unwrap properties and extract bundle metadata
     FSGDynamicTextAssetBundleData bundleData;
     {
@@ -899,7 +938,8 @@ bool FSGDynamicTextAssetXmlSerializer::DeserializeProvider(const FString& InStri
                     {
                         const int32 newIndex = mapHelper.AddDefaultValue_Invalid_NeedsRehash();
                         uint8* keyPtr = mapHelper.GetKeyPtr(newIndex);
-                        mapProp->KeyProp->ImportText_Direct(*child->GetTag(), keyPtr, nullptr, PPF_None);
+                        const FString keyText = SGDTAXmlText::GetElementName(*child);
+                        mapProp->KeyProp->ImportText_Direct(*keyText, keyPtr, nullptr, PPF_None);
 
                         uint8* valPtr = mapHelper.GetValuePtr(newIndex);
                         TSharedPtr<FJsonValue> elemValue = FSGDynamicTextAssetXmlSerializerInternals::XmlNodeToInstancedObjectJsonValue(child);
@@ -907,7 +947,7 @@ bool FSGDynamicTextAssetXmlSerializer::DeserializeProvider(const FString& InStri
                         {
                             UE_LOG(LogSGDynamicTextAssetsRuntime, Warning,
                                 TEXT("FSGDynamicTextAssetXmlSerializer::DeserializeProvider: Failed to deserialize instanced map value for key '%s' of property(%s)"),
-                                *child->GetTag(), *property->GetName());
+                                *keyText, *property->GetName());
                         }
                     }
 
@@ -920,7 +960,7 @@ bool FSGDynamicTextAssetXmlSerializer::DeserializeProvider(const FString& InStri
         TSharedPtr<FJsonValue> jsonValue = FSGDynamicTextAssetXmlSerializerInternals::XmlNodeToJsonValue(propNode, property);
         if (jsonValue.IsValid())
         {
-            if (!DeserializeValueToProperty(jsonValue, property, valuePtr))
+            if (!DeserializeValueToOwnedProperty(jsonValue, property, valuePtr, providerObject))
             {
                 UE_LOG(LogSGDynamicTextAssetsRuntime, Warning, TEXT("FSGDynamicTextAssetXmlSerializer::DeserializeProvider: Failed to deserialize property(%s) on OutProvider(%s)"),
                     *property->GetName(), *GetNameSafe(providerObject));

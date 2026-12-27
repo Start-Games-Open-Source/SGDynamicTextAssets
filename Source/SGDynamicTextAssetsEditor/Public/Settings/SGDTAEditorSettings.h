@@ -11,7 +11,7 @@
 /**
  * Editor settings for SGDynamicTextAssets plugin.
  * 
- * Appears in Project Settings > Plugins > SG Dynamic Text Assets Editor.
+ * Appears in Editor Preferences > Start Games > SGDynamic Text Asset Editor Settings.
  * Contains editor-only configuration options.
  */
 UCLASS(Config = "EditorPerProjectUserSettings", DefaultConfig, ClassGroup = "Start Games")
@@ -58,7 +58,7 @@ public:
 
 	/**
 	 * The folder path where reference cache files are stored.
-	 * Relative to the project's Saved folder.
+	 * Relative to the folder set by CacheRootFolderPath.
 	 *
 	 * IE:
 	 * [SAVED FOLDER]/[ROOT CACHE FOLDER]/ReferenceCacheFolderPath

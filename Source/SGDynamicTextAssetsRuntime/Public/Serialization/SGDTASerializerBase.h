@@ -12,11 +12,13 @@ class FObjectProperty;
  * Abstract base class for serializers that use FJsonValue as an intermediate
  * representation for UE property conversion (the "JSON intermediate" approach).
  *
- * Provides three protected virtual helpers used by SerializeProvider and
+ * Provides four protected virtual helpers used by SerializeProvider and
  * DeserializeProvider implementations:
  * - SerializePropertyToValue: FProperty -> FJsonValue (default: FJsonObjectConverter)
  * - DeserializeValueToProperty: FJsonValue -> FProperty (default: FJsonObjectConverter)
- * - ShouldSerializeProperty: Filtering predicate (default: skip metadata + deprecated)
+ * - DeserializeValueToOwnedProperty: The same, also for instanced objects in containers and structs.
+ *   DeserializeProvider implementations call this one.
+ * - ShouldSerializeProperty: Filtering predicate (default: skip metadata + deprecated + transient)
  *
  * Also provides instanced object helpers for UPROPERTY(Instanced) sub-objects:
  * - SerializeInstancedObjectToValue: UObject sub-object -> FJsonValue (recursive)
@@ -28,7 +30,7 @@ class FObjectProperty;
  * inherit from this class and implement the format-specific methods.
  *
  * To bypass the JSON intermediate and convert properties directly to the target format,
- * override SerializePropertyToValue and DeserializeValueToProperty.
+ * override SerializePropertyToValue, DeserializeValueToProperty and DeserializeValueToOwnedProperty.
  */
 class SGDYNAMICTEXTASSETSRUNTIME_API FSGDynamicTextAssetSerializerBase : public ISGDynamicTextAssetSerializer
 {
@@ -41,6 +43,12 @@ public:
      * Single source of truth for all serialization formats (JSON, XML, YAML).
      */
     static const FString INSTANCED_OBJECT_CLASS_KEY;
+
+    /**
+     * Key that older versions wrote for the class of an instanced object in a container or a struct.
+     * It is only read, never written. The next save writes INSTANCED_OBJECT_CLASS_KEY.
+     */
+    static const FString LEGACY_INSTANCED_OBJECT_CLASS_KEY;
 
     /**
      * Reserved key for the UScriptStruct type name of a regular struct property.
@@ -81,7 +89,7 @@ public:
     /**
      * Recursively collects all UClass references used by instanced sub-objects
      * on the given UObject. Scans single, TArray, TSet, and TMap instanced
-     * properties and recurses into nested instanced sub-objects.
+     * properties, looks into structs, and recurses into nested instanced sub-objects.
      *
      * @param Object The UObject to scan for instanced sub-objects
      * @param OutClasses Set to populate with discovered UClass pointers
@@ -94,6 +102,8 @@ protected:
      * Converts a single UPROPERTY value to its FJsonValue intermediate form.
      *
      * Default implementation calls FJsonObjectConverter::UPropertyToJsonValue.
+     * SerializeInstancedObjectToValue writes each instanced object in a container or a struct.
+     * An empty entry in these places is the text None.
      * Override to provide a custom conversion strategy (e.g., a direct XML or YAML node).
      *
      * @param Property The property descriptor (non-const - required by FJsonObjectConverter)
@@ -106,6 +116,9 @@ protected:
      * Converts a FJsonValue intermediate form back into a UPROPERTY value.
      *
      * Default implementation calls FJsonObjectConverter::JsonValueToUProperty.
+     * It has no owner for new objects, so it skips a JSON object as the value of an object property,
+     * with an Error in the log. DeserializeValueToOwnedProperty calls this function for each property
+     * that cannot hold an instanced object.
      * Override to provide a custom conversion strategy.
      *
      * @param Value The FJsonValue to convert (must be valid - callers must check IsValid() first)
@@ -116,15 +129,33 @@ protected:
     virtual bool DeserializeValueToProperty(const TSharedPtr<FJsonValue>& Value, FProperty* Property, void* ValuePtr) const;
 
     /**
+     * Converts a FJsonValue intermediate form back into a UPROPERTY value, and creates the instanced objects
+     * in its containers and structs. DeserializeProvider implementations call this function, with the
+     * provider object as the owner.
+     *
+     * An instanced object that cannot be read leaves an empty entry and a message in the log. This does not
+     * count as a failure. Default implementation calls DeserializeValueToProperty for each property that
+     * cannot hold an instanced object.
+     *
+     * @param Value The FJsonValue to convert (must be valid - callers must check IsValid() first)
+     * @param Property The property descriptor
+     * @param ValuePtr Non-const pointer to the property's value storage in the containing object
+     * @param Owner The outer of the instanced objects that are created
+     * @return True if conversion succeeded
+     */
+    virtual bool DeserializeValueToOwnedProperty(const TSharedPtr<FJsonValue>& Value, FProperty* Property, void* ValuePtr, UObject* Owner) const;
+
+    /**
      * Returns true if the property should be included in serialization and deserialization.
      *
      * Default implementation returns false (excludes) for:
-     * - USGDynamicTextAsset base metadata properties: DynamicTextAssetId, Version, UserFacingId.
+     * - USGDynamicTextAsset base metadata properties: DynamicTextAssetId, Version, UserFacingId, AssetBundleExtenderOverride.
      * These are stored as wrapper-level fields, not inside the data block.
      * - Properties flagged as CPF_Deprecated.
      * Deprecated properties are excluded from BOTH serialization and deserialization.
      * If an existing file contains a value for a now-deprecated property, that value
      * is silently ignored when loading. This is intentional.
+     * - Properties flagged as CPF_Transient.
      *
      * Override to add format-specific or class-specific filtering rules.
      *
@@ -153,10 +184,13 @@ protected:
     /**
      * Deserializes a FJsonValue back into a UPROPERTY(Instanced) sub-object.
      *
-     * If Value is null type, sets the property to nullptr and returns true.
-     * Otherwise reads the JSON object, extracts INSTANCED_OBJECT_CLASS_KEY to resolve
+     * If Value is null type, sets the property to nullptr and returns true. The text None and an
+     * empty text do the same. Any other text is the path of an object that was not saved: it sets
+     * the property to nullptr, logs a Warning and returns false.
+     * Otherwise reads the JSON object, extracts INSTANCED_OBJECT_CLASS_KEY (or, if it is missing,
+     * LEGACY_INSTANCED_OBJECT_CLASS_KEY) to resolve
      * the UClass, creates a new sub-object via NewObject, and recursively deserializes
-     * its properties via DeserializeValueToProperty. Nested instanced objects are
+     * its properties via DeserializeValueToOwnedProperty. Nested instanced objects are
      * handled by recursion.
      *
      * @param Value The FJsonValue to deserialize (null type is valid for nullptr sub-objects)

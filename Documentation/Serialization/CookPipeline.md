@@ -112,9 +112,10 @@ static bool CookAllDynamicTextAssets(const FString& OutputDir,
 static bool CookDynamicTextAssetFiles(const TArray<FString>& SourceFiles, const FString& OutputDir,
     TArray<FString>& OutErrors, bool bCleanBeforeCook, const FString& ClassFilter = FString());
 
-// Copy every registered root's type manifest to GeneratedDir/_TypeManifests/{RootTypeId}.json. Every failure
-// (registry unavailable, directory not creatable, missing source, invalid root TypeId, failed copy) is an Error
-// in OutErrors, so the cook fails; a failed copy also attempts to delete any partial file
+// Copy every registered root's type manifest, as this process has it in memory, to
+// GeneratedDir/_TypeManifests/{RootTypeId}.json. Every failure (registry unavailable, directory not creatable,
+// source manifest that cannot be used, invalid root TypeId, failed copy) is an Error in OutErrors, so the cook
+// fails; a failed copy also attempts to delete any partial file
 static bool CopyTypeManifestsToCookedOutput(const FString& GeneratedDir, TArray<FString>& OutErrors);
 
 // The source files a cook processes: with a ClassFilter, that class's files plus (when any matched) every file
@@ -155,7 +156,9 @@ After validation of every file (structure, GUID, type, version, and deep validat
 
 With no source files, a full cook stops after the optional clean and writes no manifests. A class filter with no matches stops before the clean and leaves existing output untouched.
 
-For a nonempty input, the cook writes `_Generated/dta_manifest.bin` with an integrity hash only if at least one asset was cooked. A manifest write failure stops the cook. Otherwise it bakes any registered extender manifests into `_Generated/` and attempts to copy the source type manifests into `_Generated/_TypeManifests/`, even if none of the input files cooked successfully.
+For a nonempty input, the cook writes `_Generated/dta_manifest.bin` with an integrity hash only if at least one asset was cooked. A manifest write failure stops the cook. Otherwise it bakes any registered extender manifests into `_Generated/` and writes the type manifests from memory into `_Generated/_TypeManifests/`, even if none of the input files cooked successfully.
+
+**Source manifests.** A cook never writes the manifests under `Content/_SGDynamicTextAssets/`. A type or extender manifest file that cannot be used fails the cook before validation, with an Error that names the file, and leaves the existing output untouched. A missing type manifest does not fail it: classes without a saved TypeId get a new one in every cook, and one Warning lists them. Open the editor once and submit the changed type manifests to give them a fixed TypeId. See [When Manifests Are Saved](../Advanced/TypeManifestSystem.md#when-manifests-are-saved).
 
 ## Pak Inclusion
 

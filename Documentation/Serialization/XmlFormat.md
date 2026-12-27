@@ -62,6 +62,10 @@ The `<data>` element contains child elements for each serialized UPROPERTY field
 <IsLegendary>true</IsLegendary>
 ```
 
+**Numbers** keep all their digits, so a value is exactly the same after a save and a load. For example, a `float` of 1.2 is `1.2000000476837158` in the file, because this is its real value. A very small number has an exponent, such as `1e-07`. A number that you type by hand can be shorter.
+
+> **Limit in every file format (JSON, XML and YAML):** Numbers in an `FInstancedStruct` or a `TOptional` property, and `float` or `double` values in the keys of a map, keep only six places after the point. Two keys that are equal after rounding to six places become one entry.
+
 **Arrays** use repeated `<Item>` child elements:
 ```xml
 <Tags>
@@ -78,19 +82,29 @@ The `<data>` element contains child elements for each serialized UPROPERTY field
 </ArmorStats>
 ```
 
-**Maps** use `<Item>` elements with `<Key>` and `<Value>` children:
+> **Blueprint structs:** Give each member of a struct that you made in the editor a name of your own that has only letters, digits and `_`. A packaged game may not find a member with a space or another special character in its name, or a member that still has the name it got when it was added. The member then has its default value there. If you rename a member later, change its name in the DTA files too. This is true for JSON, XML and YAML.
+
+**Maps** have one child element for each entry. The name of the element is the key:
 ```xml
 <DamageModifiers>
-    <Item>
-        <Key>Fire</Key>
-        <Value>1.5</Value>
-    </Item>
-    <Item>
-        <Key>Ice</Key>
-        <Value>0.8</Value>
-    </Item>
+    <Fire>1.5</Fire>
+    <Ice>0.8</Ice>
+    <Item key="Fire Sword">2.0</Item>
 </DamageModifiers>
 ```
+
+The XML parser of the engine cannot give back every key as the name of an element. The plugin writes such a key in the attribute `key` of an `<Item>` element. These keys need this form:
+
+- A key with a space, a tab or a line break, for example `Fire Sword`
+- A key that starts or ends with `/`, for example the path of an asset
+- A key with `<` or `>`, and most keys with `"`
+- An empty key: `<Item key="">`
+
+If you are not sure, use `<Item key="...">`. The plugin reads it for every key. In the attribute, write `&` as `&#38;`, `<` as `&#60;`, `>` as `&#62;` and `"` as `&#34;`.
+
+The names of Blueprint variables and of members of Blueprint structs follow the same rule, for example `<Item key="Max Damage">3.0</Item>`.
+
+When the editor loads a file with a name or a text that the parser cuts, for example `<Fire Sword>`, it logs a Warning with the name of the DTA and the elements. Repair the file before you save the DTA. After a save, the file has only the cut form.
 
 ### XML Escaping
 
@@ -103,6 +117,18 @@ Special characters in string values are automatically escaped during serializati
 | `>` | `&gt;` |
 | `"` | `&quot;` |
 | `'` | `&apos;` |
+| Tab | `&#9;` |
+| Line break (LF) | `&#10;` |
+| Carriage return (CR) | `&#13;` |
+| Space at the start or the end of a text, or after other white space | `&#32;` |
+
+The XML parser of the engine makes one space of all white space between two words. So if you edit a file by hand, write a line break in a text as `&#10;`, a tab as `&#9;` and each further space as `&#32;`:
+
+```xml
+<Description>First line&#10;Second line with two &#32;spaces</Description>
+```
+
+The plugin also reads other character references, decimal (`&#10;`) and hexadecimal (`&#xA;`).
 
 ## FSGDynamicTextAssetXmlSerializer
 
@@ -116,7 +142,7 @@ The XML serializer implementation. Inherits from `FSGDynamicTextAssetSerializerB
 
 - **Reading:** Uses Unreal's built-in `XmlParser` module (`FXmlFile`) for DOM-based parsing
 - **Writing:** Constructs XML strings manually (the `XmlParser` module is read-only)
-- **Property conversion:** Uses the `FSGDynamicTextAssetSerializerBase` JSON-intermediate helpers (`SerializePropertyToValue` / `DeserializeValueToProperty`), keeping format-specific complexity contained to the XML-to-FJsonValue bridge
+- **Property conversion:** Uses the `FSGDynamicTextAssetSerializerBase` JSON-intermediate helpers (`SerializePropertyToValue` / `DeserializeValueToProperty` / `DeserializeValueToOwnedProperty`), keeping format-specific complexity contained to the XML-to-FJsonValue bridge
 
 ### Dependencies
 
@@ -261,24 +287,18 @@ Arrays use repeated `<Item>` child elements. Supports mixed types and null entri
 
 ### Map with Instanced Object Values
 
-Maps use `<Item>` elements with `<Key>` and `<Value>` children, where the `<Value>` contains the instanced object:
+Each map entry is an element with the key as its name, and the element contains the instanced object. A key that cannot be the name of an element is in the attribute `key` of an `<Item>` element, as in other maps:
 
 ```xml
 <data>
     <ElementalConfigs>
-        <Item>
-            <Key>Fire</Key>
-            <Value>
-                <SG_INST_OBJ_CLASS>/Script/MyGame.UFireConfig</SG_INST_OBJ_CLASS>
-                <Intensity>1.0</Intensity>
-            </Value>
-        </Item>
-        <Item>
-            <Key>Ice</Key>
-            <Value>
-                <SG_INST_OBJ_CLASS>/Script/MyGame.UIceConfig</SG_INST_OBJ_CLASS>
-                <FreezeChance>0.3</FreezeChance>
-            </Value>
+        <Fire>
+            <SG_INST_OBJ_CLASS>/Script/MyGame.UFireConfig</SG_INST_OBJ_CLASS>
+            <Intensity>1.0</Intensity>
+        </Fire>
+        <Item key="Black Ice">
+            <SG_INST_OBJ_CLASS>/Script/MyGame.UIceConfig</SG_INST_OBJ_CLASS>
+            <FreezeChance>0.3</FreezeChance>
         </Item>
     </ElementalConfigs>
 </data>
@@ -300,5 +320,51 @@ Instanced objects can contain their own instanced sub-objects. Nesting is handle
     </WeaponBehavior>
 </data>
 ```
+
+The same form is used in an array, a set or a map of instanced objects inside another instanced object. It is also used for an instanced object in a struct, on the DTA or inside an object. The struct can also be in an array, a set or a map.
+
+In this example, `HitEffects` is an array, `PassiveEffects` is a set, `ElementalEffects` is a map, and `FinisherSlot` is a struct. `SG_STRUCT_TYPE` is the name of the struct type. Each map entry is an element with the key as its name, or an `<Item key="...">` element:
+
+```xml
+<data>
+    <WeaponBehavior>
+        <SG_INST_OBJ_CLASS>/Script/MyGame.UComboWeaponBehavior</SG_INST_OBJ_CLASS>
+        <HitEffects>
+            <Item>
+                <SG_INST_OBJ_CLASS>/Script/MyGame.USlashEffect</SG_INST_OBJ_CLASS>
+                <ParticleScale>1.5</ParticleScale>
+            </Item>
+            <Item>None</Item>
+        </HitEffects>
+        <PassiveEffects>
+            <Item>
+                <SG_INST_OBJ_CLASS>/Script/MyGame.UGlowEffect</SG_INST_OBJ_CLASS>
+                <Brightness>2.0</Brightness>
+            </Item>
+        </PassiveEffects>
+        <ElementalEffects>
+            <Fire>
+                <SG_INST_OBJ_CLASS>/Script/MyGame.UBurnEffect</SG_INST_OBJ_CLASS>
+                <Duration>5.0</Duration>
+            </Fire>
+        </ElementalEffects>
+        <FinisherSlot>
+            <effect>
+                <SG_INST_OBJ_CLASS>/Script/MyGame.USlashEffect</SG_INST_OBJ_CLASS>
+                <ParticleScale>3.0</ParticleScale>
+            </effect>
+            <SG_STRUCT_TYPE>WeaponEffectSlot</SG_STRUCT_TYPE>
+        </FinisherSlot>
+    </WeaponBehavior>
+</data>
+```
+
+An empty entry in these places is the text `None`, not an empty element.
+
+An instanced object in an `FInstancedStruct` or a `TOptional` is not saved. The file has only its path.
+
+> **Version 1.4.0 or older:** Each load loses the instanced objects in these places without a message, and the next save removes them from the file. Use instanced objects only directly on the DTA (also in an array, a set or a map), or one at a time inside another instanced object. Do not use them in structs.
+>
+> Search your files for `_ClassName` and `/Engine/Transient`. A file with `_ClassName` loads after you update the plugin, and the next save writes the new form. A value with `/Engine/Transient` was never saved, so you must set it again.
 
 [Back to Table of Contents](../TableOfContents.md)

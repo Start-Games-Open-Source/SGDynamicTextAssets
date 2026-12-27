@@ -5,6 +5,7 @@
 #include "Serialization/SGDTAXmlSerializer.h"
 #include "Serialization/SGDTASerializerBase.h"
 #include "Tests/SGDTAInstancedTestTypes.h"
+#include "Tests/SGDTANestedInstancedTestUtils.h"
 
 /**
  * Test: Single non-null instanced object round-trips through XML serialization.
@@ -30,6 +31,12 @@ bool FInstancedXmlRoundtrip_SingleNonNull::RunTest(const FString& Parameters)
 	subObj->Value = 42.0f;
 	source->SingleInstanced = subObj;
 
+	// Two keys with the same first word, and a text with two lines
+	using SGDTANestedInstancedTestUtils::MakeObject;
+	source->InstancedMap.Add(TEXT("Fire Sword"), MakeObject<USGDTATestInstancedBase>(source, TEXT("Line one\nLine two"), 1.0f));
+	source->InstancedMap.Add(TEXT("Fire Axe"), MakeObject<USGDTATestInstancedBase>(source, TEXT("Axe"), 2.0f));
+	source->InstancedMap.Add(TEXT("Ice"), MakeObject<USGDTATestInstancedBase>(source, TEXT("Cold"), 3.0f));
+
 	// Act
 	FSGDynamicTextAssetXmlSerializer serializer;
 	FString xmlString;
@@ -49,6 +56,22 @@ bool FInstancedXmlRoundtrip_SingleNonNull::RunTest(const FString& Parameters)
 		TestEqual(TEXT("Value should match"), target->SingleInstanced->Value, 42.0f);
 	}
 	TestEqual(TEXT("PlainString should match"), target->PlainString, TEXT("hello"));
+
+	TestEqual(TEXT("InstancedMap count should match"), target->InstancedMap.Num(), 3);
+	for (const TPair<FString, TObjectPtr<USGDTATestInstancedBase>>& expectedEntry : source->InstancedMap)
+	{
+		const TObjectPtr<USGDTATestInstancedBase>* actualObject = target->InstancedMap.Find(expectedEntry.Key);
+		if (!actualObject || !*actualObject)
+		{
+			AddError(FString::Printf(TEXT("InstancedMap['%s'] is missing"), *expectedEntry.Key));
+			continue;
+		}
+		TestTrue(FString::Printf(TEXT("InstancedMap['%s'].Name should be '%s', is '%s'"), *expectedEntry.Key,
+			*expectedEntry.Value->Name.ReplaceCharWithEscapedChar(), *(*actualObject)->Name.ReplaceCharWithEscapedChar()),
+			(*actualObject)->Name.Equals(expectedEntry.Value->Name, ESearchCase::CaseSensitive));
+		TestEqual(FString::Printf(TEXT("InstancedMap['%s'].Value should match"), *expectedEntry.Key),
+			(*actualObject)->Value, expectedEntry.Value->Value);
+	}
 
 	return true;
 }
@@ -141,6 +164,12 @@ bool FInstancedXmlRoundtrip_ArrayMixedTypes::RunTest(const FString& Parameters)
 	source->InstancedArray.Add(derivedObj);
 	source->InstancedArray.Add(nullptr);
 
+	// The other places: inside another instanced object, and in a struct
+	SGDTANestedInstancedTestUtils::FillNestedPlaces(source);
+
+	// A map with an empty slot, because an entry was deleted
+	SGDTANestedInstancedTestUtils::FillMapWithEmptySlot(source);
+
 	// Act
 	FSGDynamicTextAssetXmlSerializer serializer;
 	FString xmlString;
@@ -177,6 +206,15 @@ bool FInstancedXmlRoundtrip_ArrayMixedTypes::RunTest(const FString& Parameters)
 		// Element 2: null
 		TestNull(TEXT("Element 2 should be null"), target->InstancedArray[2].Get());
 	}
+
+	SGDTANestedInstancedTestUtils::CheckNestedPlaces(*this, TEXT("Current form"), target);
+	SGDTANestedInstancedTestUtils::CheckMapWithEmptySlot(*this, target);
+
+	// Text from an older version loads too
+	const FString oldText = SGDTANestedInstancedTestUtils::ToOldForm(xmlString, { TEXT("<*>"), TEXT("</*>") });
+	USGDTATestInstancedOwnerDTA* oldTarget = NewObject<USGDTATestInstancedOwnerDTA>();
+	TestTrue(TEXT("Deserialization of the old form should succeed"), serializer.DeserializeProvider(oldText, oldTarget, bMigrated));
+	SGDTANestedInstancedTestUtils::CheckNestedPlaces(*this, TEXT("Old form"), oldTarget);
 
 	return true;
 }

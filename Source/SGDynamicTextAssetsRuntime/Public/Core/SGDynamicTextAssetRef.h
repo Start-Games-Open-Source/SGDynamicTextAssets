@@ -210,6 +210,7 @@ public:
      * When BundleNames is non-empty, the referenced assets for those bundles
      * are also async-loaded before the callback fires. The callback is only
      * invoked once both the DTA and all requested bundle assets are ready.
+     * If the DTA is destroyed while its bundles load, the callback receives an empty provider and false.
      *
      * @param WorldContextObject Any UObject with a valid world (or editor context).
      * @param OnComplete Callback when loading completes.

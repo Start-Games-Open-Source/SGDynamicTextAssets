@@ -280,6 +280,16 @@ bool FDefaultAssetBundleExtender_YamlRoundTrip_SingleAndMultipleBundlesSucceed::
 	VerifyBundleRoundTrip(
 		this, extender, format, MakeTestBundleData(), GetMinimalYamlContent(), TEXT("YAML MultipleBundles"));
 
+	// The extender reads and writes the whole text, so it must keep all digits and the quotes
+	FString exactContent = TEXT("data:\n  Number: 2.9999999999999996\n  Title: \"Title:\"\n");
+	extender->NotifyPostSerialize(MakeSingleBundleData(), exactContent, format);
+	TestTrue(TEXT("[YAML ExactValues] Bundles should be written"),
+		exactContent.Contains(ISGDynamicTextAssetSerializer::KEY_SGDT_ASSET_BUNDLES));
+	TestTrue(TEXT("[YAML ExactValues] Number should keep all digits"),
+		exactContent.Contains(TEXT("Number: 2.9999999999999996\n"), ESearchCase::CaseSensitive));
+	TestTrue(TEXT("[YAML ExactValues] Text that ends with a colon should keep its quotes"),
+		exactContent.Contains(TEXT("Title: \"Title:\"\n"), ESearchCase::CaseSensitive));
+
 	return true;
 }
 

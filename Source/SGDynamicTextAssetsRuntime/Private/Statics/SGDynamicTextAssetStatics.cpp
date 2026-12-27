@@ -912,9 +912,12 @@ void USGDynamicTextAssetStatics::ValidateSoftPathsInProperty(const FProperty* Pr
 
         for (FScriptMapHelper::FIterator itr = mapHelper.CreateIterator(); itr; ++itr)
         {
-            const void* valuePtr = mapHelper.GetValuePtr(itr.GetInternalIndex());
+            // Pass the pair pointer, not GetValuePtr. The value property has an internal
+            // offset within the pair layout, so ContainerPtrToValuePtr applies that
+            // offset once. Using GetValuePtr would double-offset.
+            const uint8* pairPtr = mapHelper.GetPairPtr(itr.GetInternalIndex());
             FString valuePath = FString::Printf(TEXT("%s[Value]"), *PropertyPath);
-            ValidateSoftPathsInProperty(mapProp->ValueProp, valuePtr, valuePath, OutResult);
+            ValidateSoftPathsInProperty(mapProp->ValueProp, pairPtr, valuePath, OutResult);
         }
     }
 }
