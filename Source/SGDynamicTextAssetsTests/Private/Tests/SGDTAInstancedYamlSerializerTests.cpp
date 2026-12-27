@@ -5,6 +5,7 @@
 #include "Serialization/SGDTAYamlSerializer.h"
 #include "Serialization/SGDTASerializerBase.h"
 #include "Tests/SGDTAInstancedTestTypes.h"
+#include "Tests/SGDTANestedInstancedTestUtils.h"
 
 /**
  * Test: Single non-null instanced object round-trips through YAML serialization.
@@ -139,6 +140,12 @@ bool FInstancedYamlRoundtrip_ArrayMixedTypes::RunTest(const FString& Parameters)
 	source->InstancedArray.Add(derivedObj);
 	source->InstancedArray.Add(nullptr);
 
+	// The other places: inside another instanced object, and in a struct
+	SGDTANestedInstancedTestUtils::FillNestedPlaces(source);
+
+	// A map with an empty slot, because an entry was deleted
+	SGDTANestedInstancedTestUtils::FillMapWithEmptySlot(source);
+
 	// Act
 	FSGDynamicTextAssetYamlSerializer serializer;
 	FString yamlString;
@@ -175,6 +182,15 @@ bool FInstancedYamlRoundtrip_ArrayMixedTypes::RunTest(const FString& Parameters)
 		// Element 2: null
 		TestNull(TEXT("Element 2 should be null"), target->InstancedArray[2].Get());
 	}
+
+	SGDTANestedInstancedTestUtils::CheckNestedPlaces(*this, TEXT("Current form"), target);
+	SGDTANestedInstancedTestUtils::CheckMapWithEmptySlot(*this, target);
+
+	// Text from an older version loads too
+	const FString oldText = SGDTANestedInstancedTestUtils::ToOldForm(yamlString, { TEXT("*:") });
+	USGDTATestInstancedOwnerDTA* oldTarget = NewObject<USGDTATestInstancedOwnerDTA>();
+	TestTrue(TEXT("Deserialization of the old form should succeed"), serializer.DeserializeProvider(oldText, oldTarget, bMigrated));
+	SGDTANestedInstancedTestUtils::CheckNestedPlaces(*this, TEXT("Old form"), oldTarget);
 
 	return true;
 }

@@ -59,10 +59,21 @@ public:
 
 	FSGDTAProjectManifest() = default;
 
-	/** Save the manifest to a JSON file at the given path. */
+	/**
+	 * Save the manifest to a JSON file at the given path. Only an editor session saves, and an unusable manifest is never
+	 * saved, so its file keeps its content. The result is false in both cases.
+	 */
 	bool SaveToFile(const FString& FilePath) const;
 
-	/** Load the manifest from a JSON file at the given path. */
+	/**
+	 * Load the manifest from a JSON file at the given path.
+	 *
+	 * A missing file is normal before the first save. A file that exists but cannot be used makes the manifest unusable,
+	 * with one Error that names the file: it cannot be read or parsed, its schema is wrong, it has no version number or no
+	 * list of manifests, or a newer version of the plugin wrote it. An older version loads, so that it can be migrated.
+	 *
+	 * @see IsUnusable
+	 */
 	bool LoadFromFile(const FString& FilePath);
 
 	/** Returns the default manifest file path under Content/_SGDynamicTextAssets/. */
@@ -81,6 +92,9 @@ public:
 
 	/** Returns true if the manifest has been loaded from disk. */
 	bool IsLoaded() const;
+
+	/** True when the last load found a file that exists but cannot be used. Saving the manifest is then refused. */
+	bool IsUnusable() const;
 
 	// Manifest path tracking (relative to GetInternalFilesRootPath)
 
@@ -227,6 +241,14 @@ private:
 	/** Recompute HighestFound and LowestFound from the remaining CountByVersion keys. */
 	static void Internal_RecomputeVersionBounds(FSGDTASerializerFormatVersionInfo& Info);
 
+	/**
+	 * Blocks saving the manifest and logs the one Error for the file.
+	 *
+	 * @param FilePath Full path of the file that cannot be used
+	 * @param Reason Start of the Error, without a period at the end. Names the file.
+	 */
+	void Internal_MarkUnusable(const FString& FilePath, const FString& Reason);
+
 	/** Organization version from the file. 0 means pre-v1 or not loaded. */
 	int32 OrganizationVersion = 0;
 
@@ -244,6 +266,9 @@ private:
 	 * In-memory only; never serialized to the manifest file.
 	 */
 	TMap<FTrackedFilePathKey, FSGDTAFileVersionContribution> ContributionsByFilePath;
+
+	/** Full path of the file that the last load could not use. Empty when the manifest may be saved. */
+	FString UnusableFilePath;
 
 	/** True if the manifest has been loaded from disk. */
 	uint8 bIsLoaded : 1 = false;

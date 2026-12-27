@@ -217,9 +217,11 @@ void USGDynamicTextAssetSubsystem::Internal_LoadDynamicTextAssetFromFileAsync_Ga
         return;
     }
 
-    // Check cache first (in case it was loaded synchronously while we were reading)
     FSGDynamicTextAssetFileInfo extractedMeta;
-    if (serializer->ExtractFileInfo(TextPayload, extractedMeta))
+    const bool bHasFileInfo = serializer->ExtractFileInfo(TextPayload, extractedMeta);
+
+    // Check cache first (in case it was loaded synchronously while we were reading)
+    if (bHasFileInfo)
     {
         TScriptInterface<ISGDynamicTextAssetProvider> cached = GetDynamicTextAsset(extractedMeta.Id);
         if (cached.GetObject())
@@ -233,11 +235,50 @@ void USGDynamicTextAssetSubsystem::Internal_LoadDynamicTextAssetFromFileAsync_Ga
         }
     }
 
+    // No class from the caller: take it from the file's metadata
+    const UClass* resolvedClass = ClassPtr;
+    if (!resolvedClass && bHasFileInfo)
+    {
+        // Try AssetTypeId-based resolution first (reliable in cooked builds)
+        if (extractedMeta.AssetTypeId.IsValid())
+        {
+            if (USGDynamicTextAssetRegistry* registry = USGDynamicTextAssetRegistry::Get())
+            {
+                resolvedClass = registry->ResolveClassForTypeId(extractedMeta.AssetTypeId);
+            }
+        }
+
+        // Fallback to class name lookup
+        if (!resolvedClass)
+        {
+            resolvedClass = FindFirstObject<UClass>(*extractedMeta.ClassName, EFindFirstObjectOptions::EnsureIfAmbiguous);
+        }
+
+        // Validate resolved class implements ISGDynamicTextAssetProvider
+        if (resolvedClass && !resolvedClass->ImplementsInterface(USGDynamicTextAssetProvider::StaticClass()))
+        {
+            UE_LOG(LogSGDynamicTextAssetsRuntime, Warning,
+                TEXT("USGDynamicTextAssetSubsystem::Internal_LoadDynamicTextAssetFromFileAsync_GameThread: Resolved class(%s) does not implement ISGDynamicTextAssetProvider, ignoring"),
+                *extractedMeta.ClassName);
+            resolvedClass = nullptr;
+        }
+    }
+
+    if (!resolvedClass)
+    {
+        UE_LOG(LogSGDynamicTextAssetsRuntime, Error, TEXT("Could not resolve proper class to spawn for file '%s'. Ensure the type manifest contains a valid classPath."), *FilePath);
+        if (OnComplete.IsBound())
+        {
+            OnComplete.Execute(emptyProvider, false);
+        }
+        return;
+    }
+
     // Create and deserialize on game thread
-    TScriptInterface<ISGDynamicTextAssetProvider> dataObject(NewObject<UObject>(this, ClassPtr));
+    TScriptInterface<ISGDynamicTextAssetProvider> dataObject(NewObject<UObject>(this, resolvedClass));
     if (!dataObject)
     {
-        UE_LOG(LogSGDynamicTextAssetsRuntime, Error, TEXT("Async load: failed to create instance of class(%s)"), *GetNameSafe(ClassPtr));
+        UE_LOG(LogSGDynamicTextAssetsRuntime, Error, TEXT("Async load: failed to create instance of class(%s)"), *GetNameSafe(resolvedClass));
         if (OnComplete.IsBound())
         {
             OnComplete.Execute(emptyProvider, false);
@@ -621,16 +662,12 @@ void USGDynamicTextAssetSubsystem::LoadDynamicTextAssetFromFileAsync(const FStri
         return;
     }
 
-    if (!DynamicTextAssetClass)
-    {
-        // Class can be null, it will be resolved on the background thread during file search / read.
-    }
-
     // Increment pending counter
     PendingAsyncLoads.Increment();
 
     // Capture weak reference to avoid issues if subsystem is destroyed
     TWeakObjectPtr<USGDynamicTextAssetSubsystem> weakThis(this);
+    // A null class is taken from the file's metadata after the read, in Internal_LoadDynamicTextAssetFromFileAsync_GameThread
     UClass* classPtr = DynamicTextAssetClass;
 
     // Execute file I/O on background thread
@@ -709,12 +746,14 @@ void USGDynamicTextAssetSubsystem::LoadDynamicTextAssetAsync(const FSGDynamicTex
                 if (USGDynamicTextAssetSubsystem* subsystem = weakThis.Get())
                 {
                     subsystem->PendingAsyncLoads.Decrement(); // Manually decrement since we aren't calling Internal_...
-                    UE_LOG(LogSGDynamicTextAssetsRuntime, Error, TEXT("Async load failed: Could not find file for Id(%s)"), *Id.ToString());
-                    if (OnComplete.IsBound())
-                    {
-                        TScriptInterface<ISGDynamicTextAssetProvider> emptyProvider;
-                        OnComplete.Execute(emptyProvider, false);
-                    }
+                }
+
+                // The caller still hears about the failure when the subsystem is gone
+                UE_LOG(LogSGDynamicTextAssetsRuntime, Error, TEXT("Async load failed: Could not find file for Id(%s)"), *Id.ToString());
+                if (OnComplete.IsBound())
+                {
+                    TScriptInterface<ISGDynamicTextAssetProvider> emptyProvider;
+                    OnComplete.Execute(emptyProvider, false);
                 }
             });
             return;
@@ -741,60 +780,8 @@ void USGDynamicTextAssetSubsystem::LoadDynamicTextAssetAsync(const FSGDynamicTex
                 return;
             }
 
-            // Determine class from file content if hint is not specific enough
-            const UClass* classToUse = safeClassHint;
-
-            if (!classToUse && readSuccess)
-            {
-                 TSharedPtr<ISGDynamicTextAssetSerializer> serializer = asyncSerializerFormat.IsValid()
-                     ? FSGDynamicTextAssetFileManager::FindSerializerForFormat(asyncSerializerFormat)
-                     : FSGDynamicTextAssetFileManager::FindSerializerForFile(foundPath);
-                 if (serializer.IsValid())
-                 {
-                     FSGDynamicTextAssetFileInfo asyncMeta;
-                     if (serializer->ExtractFileInfo(textContents, asyncMeta))
-                     {
-                          // Try AssetTypeId-based resolution first (reliable in cooked builds)
-                          if (asyncMeta.AssetTypeId.IsValid())
-                          {
-                              if (USGDynamicTextAssetRegistry* registry = USGDynamicTextAssetRegistry::Get())
-                              {
-                                  classToUse = registry->ResolveClassForTypeId(asyncMeta.AssetTypeId);
-                              }
-                          }
-
-                          // Fallback to class name lookup
-                          if (!classToUse)
-                          {
-                              classToUse = FindFirstObject<UClass>(*asyncMeta.ClassName, EFindFirstObjectOptions::EnsureIfAmbiguous);
-                          }
-
-                          // Validate resolved class implements ISGDynamicTextAssetProvider
-                          if (classToUse && !classToUse->ImplementsInterface(USGDynamicTextAssetProvider::StaticClass()))
-                          {
-                              UE_LOG(LogSGDynamicTextAssetsRuntime, Warning,
-                                  TEXT("LoadDynamicTextAssetAsync: Resolved class '%s' does not implement ISGDynamicTextAssetProvider, ignoring"),
-                                  *asyncMeta.ClassName);
-                              classToUse = nullptr;
-                          }
-                     }
-                 }
-            }
-
-            if (!classToUse)
-            {
-                // Manually decrement since we aren't calling Internal_
-                subsystem->PendingAsyncLoads.Decrement();
-                UE_LOG(LogSGDynamicTextAssetsRuntime, Error, TEXT("Could not resolve proper class to spawn for file '%s'. Ensure the type manifest contains a valid classPath."), *foundPath);
-                if (OnComplete.IsBound())
-                {
-                    TScriptInterface<ISGDynamicTextAssetProvider> emptyResult;
-                    OnComplete.Execute(emptyResult, false);
-                }
-                return;
-            }
-
-            subsystem->Internal_LoadDynamicTextAssetFromFileAsync_GameThread(foundPath, classToUse, textContents, asyncSerializerFormat, readSuccess, OnComplete);
+            // The internal loader owns the decrement, reports a failed read, and resolves a missing class
+            subsystem->Internal_LoadDynamicTextAssetFromFileAsync_GameThread(foundPath, safeClassHint, textContents, asyncSerializerFormat, readSuccess, OnComplete);
         });
     });
 }

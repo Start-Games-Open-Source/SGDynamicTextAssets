@@ -49,12 +49,19 @@ bool FSGDynamicTextAssetBundleData::GetPathsForBundle(FName BundleName, TArray<F
 		return false;
 	}
 
-	OutPaths.Reserve(OutPaths.Num() + bundle->Entries.Num());
+	// Callers append several bundles to one array, so count what this call adds
+	const int32 startingNum = OutPaths.Num();
+	OutPaths.Reserve(startingNum + bundle->Entries.Num());
 	for (const FSGDynamicTextAssetBundleEntry& entry : bundle->Entries)
 	{
+		if (entry.AssetPath.IsNull())
+		{
+			continue;
+		}
+
 		OutPaths.Add(entry.AssetPath);
 	}
-	return true;
+	return OutPaths.Num() > startingNum;
 }
 
 void FSGDynamicTextAssetBundleData::Reset()

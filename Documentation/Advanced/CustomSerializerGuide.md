@@ -72,7 +72,7 @@ static const FString KEY_DATA;           // "data"
 
 ## FSGDynamicTextAssetSerializerBase
 
-The abstract base provides three protected virtual helpers that convert between UPROPERTYs and `FJsonValue` intermediates:
+The abstract base provides four protected virtual helpers that convert between UPROPERTYs and `FJsonValue` intermediates:
 
 ### SerializePropertyToValue
 
@@ -80,7 +80,7 @@ The abstract base provides three protected virtual helpers that convert between 
 virtual TSharedPtr<FJsonValue> SerializePropertyToValue(FProperty* Property, const void* ValuePtr) const;
 ```
 
-Default implementation: `FJsonObjectConverter::UPropertyToJsonValue()`. Override to convert properties directly to your target format without the JSON intermediate step.
+Default implementation: `FJsonObjectConverter::UPropertyToJsonValue()`. Override to convert properties directly to your target format without the JSON intermediate step. `SerializeInstancedObjectToValue()` writes each instanced object in a container or a struct.
 
 ### DeserializeValueToProperty
 
@@ -88,7 +88,17 @@ Default implementation: `FJsonObjectConverter::UPropertyToJsonValue()`. Override
 virtual bool DeserializeValueToProperty(const TSharedPtr<FJsonValue>& Value, FProperty* Property, void* ValuePtr) const;
 ```
 
-Default implementation: `FJsonObjectConverter::JsonValueToUProperty()`. Override to read properties directly from your format.
+Default implementation: `FJsonObjectConverter::JsonValueToUProperty()`. Override to read properties directly from your format. It has no owner for new objects, so it skips a JSON object as the value of an object property, with an Error in the log.
+
+### DeserializeValueToOwnedProperty
+
+```cpp
+virtual bool DeserializeValueToOwnedProperty(const TSharedPtr<FJsonValue>& Value, FProperty* Property, void* ValuePtr, UObject* Owner) const;
+```
+
+Call this function from `DeserializeProvider()`, with the provider object as `Owner`. It also loads instanced objects in containers and structs, and `Owner` becomes their outer. An instanced object that cannot be read leaves an empty entry and a message in the log.
+
+Default implementation: calls `DeserializeValueToProperty()` for each property that cannot hold an instanced object, so your override of that function is still used.
 
 ### ShouldSerializeProperty
 
@@ -97,8 +107,8 @@ virtual bool ShouldSerializeProperty(const FProperty* Property) const;
 ```
 
 Default implementation excludes:
-- **Metadata properties** (`DynamicTextAssetId`, `Version`, `UserFacingId`): stored as wrapper-level fields, not in the data block. Uses `USGDynamicTextAsset::GetMetadataPropertyNames()` with `GET_MEMBER_NAME_CHECKED` for compile-time safety.
-- **`CPF_Deprecated` properties**: silently ignored during both serialization and deserialization.
+- **Metadata properties** (`DynamicTextAssetId`, `Version`, `UserFacingId`, `AssetBundleExtenderOverride`): stored as wrapper-level fields, not in the data block. Uses `USGDynamicTextAsset::GetMetadataPropertyNames()` with `GET_MEMBER_NAME_CHECKED` for compile-time safety.
+- **`CPF_Deprecated` and `CPF_Transient` properties**: silently ignored during both serialization and deserialization.
 
 Override to add format-specific or class-specific filtering rules.
 

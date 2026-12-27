@@ -4,9 +4,11 @@
 
 #include "Dom/JsonObject.h"
 #include "Dom/JsonValue.h"
+#include "HAL/FileManager.h"
 #include "Management/SGDTAExtenderManifestBinaryHeader.h"
 #include "Management/SGDTACookManifestStringTable.h"
 #include "Misc/FileHelper.h"
+#include "Misc/Paths.h"
 #include "Misc/SecureHash.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
@@ -37,13 +39,23 @@ FSGDTAExtenderManifest::FSGDTAExtenderManifest(FName InFrameworkKey)
 bool FSGDTAExtenderManifest::LoadFromFile(const FString& FilePath)
 {
 	Clear();
+	UnusableFilePath.Empty();
 
-	FString jsonString;
-	if (!FFileHelper::LoadFileToString(jsonString, *FilePath))
+	if (!IFileManager::Get().FileExists(*FilePath))
 	{
 		UE_LOG(LogSGDynamicTextAssetsRuntime, Warning,
 			TEXT("FSGDTAExtenderManifest [%s]: Manifest not found at '%s'"),
 			*FrameworkKey.ToString(), *FilePath);
+		return false;
+	}
+
+	// From here on the file exists, so a failure makes it unusable: a save would replace content that was not read
+	const FString fullPath = FPaths::ConvertRelativePathToFull(FilePath);
+
+	FString jsonString;
+	if (!FFileHelper::LoadFileToString(jsonString, *FilePath))
+	{
+		MarkUnusable(fullPath, FString::Printf(TEXT("Failed to read manifest '%s'"), *fullPath));
 		return false;
 	}
 
@@ -52,9 +64,7 @@ bool FSGDTAExtenderManifest::LoadFromFile(const FString& FilePath)
 
 	if (!FJsonSerializer::Deserialize(reader, rootObject) || !rootObject.IsValid())
 	{
-		UE_LOG(LogSGDynamicTextAssetsRuntime, Error,
-			TEXT("FSGDTAExtenderManifest [%s]: Failed to parse manifest JSON from '%s'"),
-			*FrameworkKey.ToString(), *FilePath);
+		MarkUnusable(fullPath, FString::Printf(TEXT("Failed to parse manifest JSON from '%s'"), *fullPath));
 		return false;
 	}
 
@@ -62,19 +72,22 @@ bool FSGDTAExtenderManifest::LoadFromFile(const FString& FilePath)
 	FString schema;
 	if (!rootObject->TryGetStringField(KEY_SCHEMA, schema) || schema != VALUE_SCHEMA)
 	{
-		UE_LOG(LogSGDynamicTextAssetsRuntime, Error,
-			TEXT("FSGDTAExtenderManifest [%s]: Invalid schema in manifest '%s'"),
-			*FrameworkKey.ToString(), *FilePath);
+		MarkUnusable(fullPath, FString::Printf(TEXT("Invalid schema in manifest '%s'"), *fullPath));
 		return false;
 	}
 
 	// Validate version
 	int32 version = 0;
-	if (!rootObject->TryGetNumberField(KEY_VERSION, version) || version > MANIFEST_VERSION)
+	if (!rootObject->TryGetNumberField(KEY_VERSION, version))
 	{
-		UE_LOG(LogSGDynamicTextAssetsRuntime, Error,
-			TEXT("FSGDTAExtenderManifest [%s]: Unsupported manifest version %d (max supported: %d)"),
-			*FrameworkKey.ToString(), version, MANIFEST_VERSION);
+		MarkUnusable(fullPath, FString::Printf(TEXT("No version number in manifest '%s'"), *fullPath));
+		return false;
+	}
+	if (version > MANIFEST_VERSION)
+	{
+		MarkUnusable(fullPath, FString::Printf(
+			TEXT("Unsupported manifest version %d (max supported: %d) in manifest '%s', which a newer version of the plugin wrote"),
+			version, MANIFEST_VERSION, *fullPath));
 		return false;
 	}
 
@@ -89,9 +102,7 @@ bool FSGDTAExtenderManifest::LoadFromFile(const FString& FilePath)
 	const TArray<TSharedPtr<FJsonValue>>* extendersArray = nullptr;
 	if (!rootObject->TryGetArrayField(KEY_EXTENDERS, extendersArray) || extendersArray == nullptr)
 	{
-		UE_LOG(LogSGDynamicTextAssetsRuntime, Error,
-			TEXT("FSGDTAExtenderManifest [%s]: No '%s' array in manifest '%s'"),
-			*FrameworkKey.ToString(), *KEY_EXTENDERS, *FilePath);
+		MarkUnusable(fullPath, FString::Printf(TEXT("No '%s' array in manifest '%s'"), *KEY_EXTENDERS, *fullPath));
 		return false;
 	}
 
@@ -368,8 +379,36 @@ bool FSGDTAExtenderManifest::LoadFromBinaryFile(const FString& FilePath)
 	return true;
 }
 
+void FSGDTAExtenderManifest::MarkUnusable(const FString& FilePath, const FString& Reason)
+{
+	Clear();
+	UnusableFilePath = FilePath;
+
+	UE_LOG(LogSGDynamicTextAssetsRuntime, Error,
+		TEXT("FSGDTAExtenderManifest [%s]: %s. The plugin does not write to this file, and the extenders of this manifest have no ClassId until it is repaired. Repair the file or restore it from source control, then restart the editor."),
+		*FrameworkKey.ToString(), *Reason);
+}
+
+bool FSGDTAExtenderManifest::IsUnusable() const
+{
+	return !UnusableFilePath.IsEmpty();
+}
+
+const FString& FSGDTAExtenderManifest::GetUnusableFilePath() const
+{
+	return UnusableFilePath;
+}
+
 bool FSGDTAExtenderManifest::SaveToFile(const FString& FilePath) const
 {
+	if (IsUnusable())
+	{
+		UE_LOG(LogSGDynamicTextAssetsRuntime, Verbose,
+			TEXT("FSGDTAExtenderManifest [%s]: Not saved to '%s', because the last load found the unusable file '%s'"),
+			*FrameworkKey.ToString(), *FilePath, *UnusableFilePath);
+		return false;
+	}
+
 	TSharedRef<FJsonObject> rootObject = MakeShared<FJsonObject>();
 	rootObject->SetStringField(KEY_SCHEMA, VALUE_SCHEMA);
 	rootObject->SetNumberField(KEY_VERSION, MANIFEST_VERSION);

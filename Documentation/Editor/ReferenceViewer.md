@@ -65,7 +65,7 @@ A `TMap<FSGDynamicTextAssetId, TArray<FSGDynamicTextAssetReferenceEntry>>` maps 
 
 ### Persistent Disk Cache
 
-Reference scan results are persisted to disk as JSON files in the cache folder (configurable via `USGDynamicTextAssetEditorSettings::ReferenceCacheFolderPath`, default: `Saved/SGDynamicTextAssets/ReferenceCache/`). The cache is organized by content type:
+Reference scan results are persisted to disk as JSON files in the cache folder (configurable via `CacheRootFolderPath` and `ReferenceCacheFolderPath` on `USGDynamicTextAssetEditorSettings`, which together give `Saved/<CacheRootFolderPath>/<ReferenceCacheFolderPath>/`, default: `Saved/SGDynamicTextAssets/ReferenceCache/`). The cache is organized by content type:
 
 | Cache File          | Contents                                             |
 |---------------------|------------------------------------------------------|
@@ -138,13 +138,14 @@ Cache entries track file modification timestamps for incremental rescanning. Onl
 
 ### Scanning Configuration
 
-Configure scanning behavior in **Project Settings > Plugins > SG Dynamic Text Assets Editor**:
+Configure scanning behavior in **Editor Preferences > Start Games > SGDynamic Text Asset Editor Settings**:
 
 | Setting | Default | Description |
 |---------|---------|-------------|
+| `CacheRootFolderPath` | `SGDynamicTextAssets` | Root folder for the plugin's cache files, relative to `Saved/` |
 | `bScanEngineContent` | `false` | Whether to scan Engine content directories (increases scan time significantly) |
 | `bScanPluginContent` | `true` | Whether to scan Plugin content directories |
-| `ReferenceCacheFolderPath` | `SGDynamicTextAssets/ReferenceCache` | Relative path (from `Saved/`) for the persistent cache |
+| `ReferenceCacheFolderPath` | `ReferenceCache` | Folder for the persistent cache, relative to `Saved/<CacheRootFolderPath>/` |
 
 See [Settings](../Configuration/Settings.md) for more details.
 

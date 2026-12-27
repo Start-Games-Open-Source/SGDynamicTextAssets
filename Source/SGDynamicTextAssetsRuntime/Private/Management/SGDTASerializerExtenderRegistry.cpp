@@ -3,6 +3,7 @@
 #include "Management/SGDTASerializerExtenderRegistry.h"
 
 #include "Management/SGDTAExtenderManifest.h"
+#include "Management/SGDTAManifestSavePolicy.h"
 #include "Statics/SGDTAConstants.h"
 #include "HAL/FileManager.h"
 #include "Misc/Paths.h"
@@ -122,12 +123,25 @@ bool FSGDTASerializerExtenderRegistry::LoadAllManifests(const FString& Directory
 
 bool FSGDTASerializerExtenderRegistry::SaveAllManifests(const FString& Directory) const
 {
+	// A process that may not save keeps its new ClassIds in memory only
+	if (!FSGDTAManifestSavePolicy::CanSaveManifests())
+	{
+		return !HasAnyDirty();
+	}
+
 	bool bAllSucceeded = true;
 
 	for (const TPair<FName, TSharedRef<FSGDTAExtenderManifest>>& Pair : ManagedManifests)
 	{
 		if (!Pair.Value->IsDirty())
 		{
+			continue;
+		}
+
+		// The load already logged the Error for this file
+		if (Pair.Value->IsUnusable())
+		{
+			bAllSucceeded = false;
 			continue;
 		}
 
@@ -217,6 +231,16 @@ bool FSGDTASerializerExtenderRegistry::BakeAllManifests(const FString& CookedDir
 	{
 		const FString fileName = TEXT("DTA_") + Pair.Key.ToString() + TEXT("_Extenders") + SGDynamicTextAssetConstants::BINARY_FILE_EXTENSION;
 		const FString fullPath = FPaths::Combine(CookedDirectory, fileName);
+
+		// It has no entries, and a binary without entries would hide the problem until the packaged build runs
+		if (Pair.Value->IsUnusable())
+		{
+			UE_LOG(LogSGDynamicTextAssetsRuntime, Error,
+				TEXT("FSGDTASerializerExtenderRegistry: Manifest '%s' is not baked, because its file '%s' cannot be used"),
+				*Pair.Key.ToString(), *Pair.Value->GetUnusableFilePath());
+			bAllSucceeded = false;
+			continue;
+		}
 
 		if (!Pair.Value->SaveToBinaryFile(fullPath))
 		{

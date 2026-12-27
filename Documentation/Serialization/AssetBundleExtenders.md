@@ -106,6 +106,10 @@ bool UMyCustomAssetBundleExtender::Native_PreDeserialize(
 }
 ```
 
+> **YAML:** Add your own lines to the text. Do not read the whole file with fkYAML and write it again. The writer of fkYAML cuts decimal numbers to six digits, and it writes a text that ends with a colon without quotes, so that text is lost at the next load.
+
+> **XML:** Keep the attributes of all elements, because the attribute `key` of an `<Item>` element is the key of a map entry or the name of a variable. The parser of the engine decodes the five names of XML (such as `&amp;`) in an attribute, so escape its value again. It does not decode the content of an element, so write the content that `FXmlNode::GetContent()` gives unchanged.
+
 ### Step 3: Automatic Registration
 
 No manual registration is needed. On the next editor launch, `USGDynamicTextAssetRegistry` automatically discovers, assigns an `FSGDTAClassId`, and persists the manifest. See [Serializer Extenders](SerializerExtenders.md#automatic-discovery) for details on the discovery process.
@@ -208,6 +212,71 @@ Stores bundle metadata inline in the `data` section, next to each property's val
 ```
 
 Properties without asset bundles are stored in their normal format. Only soft reference properties with bundle assignments are wrapped in the `{ "value": ..., "assetBundles": [...] }` structure.
+
+**XML format example:**
+
+```xml
+<data>
+    <MeshRef>
+        <value>/Game/Meshes/Sword</value>
+        <assetBundles>
+            <Item>Visual</Item>
+        </assetBundles>
+    </MeshRef>
+    <DamageAmount>50.0</DamageAmount>
+</data>
+```
+
+**YAML format example:**
+
+```yaml
+data:
+  DamageAmount: 50.0
+  MeshRef:
+    assetBundles:
+      - Visual
+    value: /Game/Meshes/Sword
+```
+
+All three formats store the same bundles. When a file is loaded, the extender collects the bundles and puts the plain values back before the serializer reads them.
+
+Soft references inside structs and instanced objects are wrapped in the same way. The struct or object can be a single property, an element of an array or a set, or a value of a map.
+
+#### Arrays, Sets, and Maps
+
+An array, a set, or a map of soft references is wrapped as a whole. The bundle names are stored once for the container, and they apply to every element:
+
+```json
+{
+  "data": {
+    "LODMeshes": {
+      "value": [
+        "/Game/Meshes/Sword_LOD0.Sword_LOD0",
+        "/Game/Meshes/Sword_LOD1.Sword_LOD1"
+      ],
+      "assetBundles": ["Visual"]
+    },
+    "SoundEffects": {
+      "value": {
+        "Hit": "/Game/Sounds/Hit.Hit",
+        "Swing": "/Game/Sounds/Swing.Swing"
+      },
+      "assetBundles": ["Audio"]
+    }
+  }
+}
+```
+
+When the file is read, each path of the container becomes one entry in each of its bundles. Empty references and paths that start with `/Script/` are left out, and a bundle without any path is not created.
+
+**Bundles that are not stored:** this extender does not store the bundles of soft references in these places. The references themselves are saved, but a packaged game does not find them in a bundle.
+
+- The keys of a map
+- A struct inside another struct
+
+When a save cannot store a bundled path, it logs one Warning that names all such properties as `Class.Property`. It compares each path, so a property is also named when only some of its paths are missing, for example because the same struct is in an array and inside another struct.
+
+If you need bundles in one of these places, use `USGDTADefaultAssetBundleExtender`.
 
 ## Blueprint Extender Example
 

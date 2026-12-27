@@ -13,6 +13,7 @@
 #include "HAL/FileManager.h"
 #include "HAL/PlatformFileManager.h"
 #include "Management/SGDTAFileManager.h"
+#include "Management/SGDTAManifestSavePolicy.h"
 #include "Management/SGDTATypeManifest.h"
 #include "Management/SGDynamicTextAssetFileInfo.h"
 #include "Misc/Paths.h"
@@ -70,7 +71,7 @@ void USGDynamicTextAssetRegistry::Initialize(FSubsystemCollectionBase& Collectio
     else
     {
         // Load extender manifests from disk and register built-in extenders
-        LoadAndPersistExtenderManifests();
+        LoadAndPersistExtenderManifests(FSGDynamicTextAssetFileManager::GetSerializerExtendersPath());
 
         // Editor: discover classes via reflection and sync manifests
         SyncManifests();
@@ -97,20 +98,15 @@ const FSGDTASerializerExtenderRegistry& USGDynamicTextAssetRegistry::GetExtender
     return ExtenderRegistry;
 }
 
-void USGDynamicTextAssetRegistry::LoadAndPersistExtenderManifests()
+void USGDynamicTextAssetRegistry::LoadAndPersistExtenderManifests(const FString& Directory)
 {
-    const FString directory = FSGDynamicTextAssetFileManager::GetSerializerExtendersPath();
-
-    // Ensure the directory exists
-    IFileManager::Get().MakeDirectory(*directory, true);
-
     // Load existing manifests from disk
-    ExtenderRegistry.LoadAllManifests(directory);
+    ExtenderRegistry.LoadAllManifests(Directory);
 
     // Discover extender classes via reflection and register any that are new
     TSharedPtr<FSGDTAExtenderManifest> manifest = ExtenderRegistry.GetOrCreateManifest(
         SGDynamicTextAssetConstants::ASSET_BUNDLE_EXTENDER_FRAMEWORK_KEY);
-    if (manifest.IsValid())
+    if (manifest.IsValid() && !manifest->IsUnusable())
     {
         TArray<UClass*> derivedClasses;
         GetDerivedClasses(USGDTAAssetBundleExtender::StaticClass(), derivedClasses);
@@ -152,7 +148,7 @@ void USGDynamicTextAssetRegistry::LoadAndPersistExtenderManifests()
     // Save if any manifests were dirtied (first run or new extenders added)
     if (ExtenderRegistry.HasAnyDirty())
     {
-        ExtenderRegistry.SaveAllManifests(directory);
+        ExtenderRegistry.SaveAllManifests(Directory);
     }
 }
 
@@ -571,6 +567,11 @@ void USGDynamicTextAssetRegistry::SyncManifests()
         return;
     }
 
+    SyncManifestsInDirectory(FPaths::Combine(FSGDynamicTextAssetFileManager::GetInternalFilesRootPath(), TEXT("TypeManifests")));
+}
+
+void USGDynamicTextAssetRegistry::SyncManifestsInDirectory(const FString& TypeManifestsDirectory)
+{
     TypeIdToSoftClassMap.Empty();
     ClassToTypeIdMap.Empty();
 
@@ -588,11 +589,29 @@ void USGDynamicTextAssetRegistry::SyncManifests()
             manifest = MakeShared<FSGDynamicTextAssetTypeManifest>();
         }
 
-        // Load existing manifest from disk (non-fatal if not found)
-        FString manifestPath = GetRootClassManifestFilePath(rootClass);
-        manifest->LoadFromFile(manifestPath);
+        // A file that cannot be used is not read again in this session, so its Error is logged once. Its classes get no
+        // TypeId, because a new one would not match the files that are already saved.
+        if (manifest->IsUnusable())
+        {
+            continue;
+        }
 
-        // When the manifest is empty (file didn't exist or was invalid), attempt to
+        // TypeIds that are only in memory, because no save has written them yet. The load below removes them.
+        TMap<FString, FSGDynamicTextAssetTypeId> unsavedTypeIds;
+        for (const FSGDynamicTextAssetTypeManifestEntry& unsavedType : manifest->GetUnsavedTypes())
+        {
+            unsavedTypeIds.Add(unsavedType.ClassName, unsavedType.TypeId);
+        }
+
+        // Load existing manifest from disk (non-fatal if not found)
+        const FString manifestPath = FPaths::Combine(TypeManifestsDirectory, FPaths::GetCleanFilename(GetRootClassManifestFilePath(rootClass)));
+        manifest->LoadFromFile(manifestPath);
+        if (manifest->IsUnusable())
+        {
+            continue;
+        }
+
+        // When the manifest is empty (file didn't exist or has no entries), attempt to
         // recover TypeIds from existing folder names in the content directory.
         // Folder naming convention: {StrippedClassName}_{TypeId}
         // (e.g., "TestDataAssetBase_AE064875-49CB-FDF6-8437-FA9285804FFE")
@@ -705,11 +724,21 @@ void USGDynamicTextAssetRegistry::SyncManifests()
             FString className = classPtr->GetName();
             const FSGDynamicTextAssetTypeManifestEntry* existingEntry = manifest->FindByClassName(className);
 
+            const FSGDynamicTextAssetTypeId* unsavedId = unsavedTypeIds.Find(className);
+
             FSGDynamicTextAssetTypeId typeId;
 
             if (existingEntry)
             {
                 typeId = existingEntry->TypeId;
+
+                // The file is what the team shares, so its TypeId wins, for example after an update from source control
+                if (unsavedId && *unsavedId != typeId)
+                {
+                    UE_LOG(LogSGDynamicTextAssetsRuntime, Warning,
+                        TEXT("SyncManifests: The type manifest now has typeId(%s) for className(%s). It replaces the unsaved typeId(%s) of this session."),
+                        *typeId.ToString(), *className, *unsavedId->ToString());
+                }
 
                 // Ensure the entry's Class soft pointer has the full path.
                 // Entries loaded from older manifests may have bare class names
@@ -736,7 +765,12 @@ void USGDynamicTextAssetRegistry::SyncManifests()
                 FString strippedClassName = FSGDynamicTextAssetFileManager::StripClassPrefix(className);
                 const FSGDynamicTextAssetTypeId* recoveredId = recoveredTypeIds.Find(strippedClassName);
 
-                if (recoveredId != nullptr)
+                if (unsavedId)
+                {
+                    // Files of this session can already use it
+                    typeId = *unsavedId;
+                }
+                else if (recoveredId != nullptr)
                 {
                     typeId = *recoveredId;
 
@@ -778,14 +812,15 @@ void USGDynamicTextAssetRegistry::SyncManifests()
             ClassToTypeIdMap.Add(classPtr, typeId);
         }
 
-        // Save manifest if it was modified
-        if (manifest->IsDirty())
+        // Save manifest if it was modified. Any other process keeps the changes in memory and creates no folder.
+        if (manifest->IsDirty() && FSGDTAManifestSavePolicy::CanSaveManifests())
         {
             IPlatformFile& platformFile = FPlatformFileManager::Get().GetPlatformFile();
             platformFile.CreateDirectoryTree(*FPaths::GetPath(manifestPath));
 
             if (manifest->SaveToFile(manifestPath))
             {
+                manifest->MarkSaved();
                 UE_LOG(LogSGDynamicTextAssetsRuntime, Log,
                     TEXT("SyncManifests: Saved manifest for root class '%s'"),
                     *GetNameSafe(rootClass));
@@ -805,6 +840,31 @@ FString USGDynamicTextAssetRegistry::GetRootClassManifestFilePath(const UClass* 
     const FString typeManifestsDir = FPaths::Combine(FSGDynamicTextAssetFileManager::GetInternalFilesRootPath(), TEXT("TypeManifests"));
     const FString manifestFileName = RootClass->GetName() + TEXT("_TypeManifest.json");
     return FPaths::Combine(typeManifestsDir, manifestFileName);
+}
+
+TArray<FString> USGDynamicTextAssetRegistry::GetUnusableManifestPaths() const
+{
+    TArray<FString> unusablePaths;
+
+    for (const TObjectPtr<UClass>& rootClass : RegisteredBaseClasses)
+    {
+        const FSGDynamicTextAssetTypeManifest* manifest = GetManifestForRootClass(rootClass);
+        if (manifest && manifest->IsUnusable())
+        {
+            unusablePaths.Add(manifest->GetUnusableFilePath());
+        }
+    }
+
+    for (const FName& frameworkKey : ExtenderRegistry.GetAllManifestKeys())
+    {
+        const TSharedPtr<FSGDTAExtenderManifest> manifest = ExtenderRegistry.GetManifest(frameworkKey);
+        if (manifest.IsValid() && manifest->IsUnusable())
+        {
+            unusablePaths.Add(manifest->GetUnusableFilePath());
+        }
+    }
+
+    return unusablePaths;
 }
 
 void USGDynamicTextAssetRegistry::ApplyServerTypeOverrides(const TSharedPtr<FJsonObject>& ServerData)

@@ -195,11 +195,13 @@ public:
 
 	/**
 	 * Copies the type manifest of every registered root class to GeneratedDirectory/_TypeManifests/{RootTypeId}.json,
-	 * which is where cooked builds load the TypeId to class mappings from.
+	 * which is where cooked builds load the TypeId to class mappings from. The copy is written from the manifest in memory,
+	 * so it has the TypeIds that this cook used, and a missing source file is no error. One Warning lists the classes
+	 * whose TypeId is not saved in a source manifest, because every cook gives them a new one.
 	 *
 	 * Each of these is an error, logged with the paths involved (and the root class for the per-root failures) and added
 	 * to OutErrors as one entry: the registry is unavailable, the _TypeManifests directory cannot be created, a root's
-	 * source manifest file is missing, a root's TypeId is invalid, or a copy fails. A failed copy also attempts to delete
+	 * source manifest file cannot be used, a root's TypeId is invalid, or a copy fails. A failed copy also attempts to delete
 	 * any partial destination file, and logs a Warning if that delete fails. A registered root with no type manifest in
 	 * memory does not fail the copy: it is logged at Log level when a root it derives from has a manifest that covers it,
 	 * and with a Warning otherwise.
@@ -324,6 +326,11 @@ public:
 	static int32 GatherSoftReferencesFromAllFiles(TArray<FName>& OutPackageNames);
 
 private:
+
+#if WITH_DEV_AUTOMATION_TESTS
+	/** Tests walk one object in memory. The public functions read every DTA of the project. */
+	friend class FSGDTACookUtilsTestAccess;
+#endif
 
 	/**
 	 * Recursively walks a property and collects soft object/class reference package names.

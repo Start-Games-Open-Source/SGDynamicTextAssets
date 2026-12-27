@@ -39,18 +39,22 @@ Game Thread                          Background Thread
     | 8. Find serializer (by TypeId or ext) |
     | 9. ExtractFileInfo → check cache       |
     |    (may have loaded during async)     |
-    | 10. NewObject<UObject>(this, ClassPtr) |
-    | 11. DeserializeProvider()             |
-    | 12. Handle migration (editor: resave) |
-    | 13. Populate UserFacingId             |
-    | 14. AddToCache()                      |
+    | 10. No class passed: resolve it from  |
+    |     the file info (TypeId, then name) |
+    | 11. NewObject<UObject>(this, class)   |
+    | 12. DeserializeProvider()             |
+    | 13. Handle migration (editor: resave) |
+    | 14. Populate UserFacingId             |
+    | 15. AddToCache()                      |
     |     → broadcasts OnDynamicTextAssetCached
-    | 15. PostDynamicTextAssetLoaded()      |
-    | 16. Native_ValidateDynamicTextAsset() |
-    | 17. Execute OnComplete callback       |
+    | 16. PostDynamicTextAssetLoaded()      |
+    | 17. Native_ValidateDynamicTextAsset() |
+    | 18. Execute OnComplete callback       |
 ```
 
 If the subsystem is no longer valid at step 6, the continuation logs a Warning and invokes a bound callback with an empty provider and `false`. There is no surviving counter to decrement.
+
+A failed read, a missing serializer, a class that cannot be resolved at step 10, and a failed deserialization each log an Error and invoke a bound callback with an empty provider and `false`.
 
 ### LoadDynamicTextAssetAsync (by ID)
 
@@ -58,12 +62,11 @@ When loading by `FSGDynamicTextAssetId` instead of file path, the background thr
 
 1. Check cache first on game thread (return immediately if cached)
 2. Background thread calls `FindFileForId()` to locate the file
-3. If not found and the subsystem is still valid, decrement the pending count on the game thread before invoking a bound failure callback
-4. If found, read the file in the background, then check subsystem validity and resolve the class on the game thread
-5. If the class cannot be resolved, decrement the pending count before logging the Error and invoking a bound callback with an empty provider and `false`
-6. Otherwise, enter the internal loader above, which owns the decrement on that path
+3. If no file matches, the game-thread continuation decrements the pending count while the subsystem is valid, logs an Error, and invokes a bound failure callback, also when the subsystem is gone
+4. If found, the background thread reads the file, then the game-thread continuation checks subsystem validity
+5. The continuation enters the internal loader above, which owns the decrement, reports a failed read, and resolves the class when no class hint was passed
 
-The found-file continuation handles a missing subsystem just like the by-file entry point: log a Warning and invoke a bound failure callback. It does not access the old counter. Each path with a surviving subsystem balances its increment exactly once, including failures; an unresolved class does not leave `IsAsyncLoadInProgress()` stuck true.
+The found-file continuation handles a missing subsystem just like the by-file entry point: log a Warning and invoke a bound failure callback. It does not access the old counter. Each path with a surviving subsystem balances its increment exactly once, including failures; an unresolved class does not leave `IsAsyncLoadInProgress()` stuck true. Every path invokes a bound callback exactly once.
 
 ### Thread Safety
 

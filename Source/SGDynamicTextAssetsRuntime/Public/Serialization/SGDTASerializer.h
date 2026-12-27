@@ -91,9 +91,14 @@ public:
 	/**
 	 * Returns the current file format version for this serializer.
 	 * Each serializer tracks its own structural format version independently
-	 * from the asset data version (KEY_VERSION). When the serializer changes
-	 * how it writes files (new fields, renamed keys, changed structure),
-	 * this version is incremented.
+	 * from the asset data version (KEY_VERSION).
+	 *
+	 * The version goes up only when existing files must be converted to be
+	 * read correctly. A change that keeps old files readable keeps the version.
+	 * A change that needs a conversion raises the major version, because only
+	 * the major version starts the conversion of older files, and it must ship
+	 * the conversion step in MigrateFileFormat().
+	 * The minor and patch versions are not used for format changes.
 	 *
 	 * Files missing the format version field are assumed to be version 1.0.0
 	 * (pre-format-version files).

@@ -70,20 +70,50 @@ public:
 	FSGDynamicTextAssetTypeManifest() = default;
 
 	/**
-	 * Loads the manifest from a JSON file.
+	 * Loads the manifest from a JSON file, replacing all local entries.
+	 *
+	 * A missing file gives an empty manifest that can be saved. A file that exists but cannot be used makes the manifest
+	 * unusable, with one Error that names the file: it cannot be read or parsed, its schema is wrong, it has no version
+	 * number or no list of types, or a newer version of the plugin wrote it.
 	 *
 	 * @param FilePath Absolute path to the manifest JSON file
 	 * @return True if file was loaded and parsed successfully
+	 * @see IsUnusable
 	 */
 	bool LoadFromFile(const FString& FilePath);
 
 	/**
-	 * Saves the manifest to a JSON file.
+	 * Saves the manifest to a JSON file. An unusable manifest is never saved, so the file keeps its content.
+	 * A failed write logs one Error that names the file and the classes whose TypeIds are not saved yet.
 	 *
 	 * @param FilePath Absolute path to write the manifest JSON file
 	 * @return True if file was written successfully
+	 * @see MarkSaved
 	 */
 	bool SaveToFile(const FString& FilePath) const;
+
+	/**
+	 * Writes the local entries as the JSON text of a manifest file. This is how a cook gets the manifest without its source file.
+	 *
+	 * @param OutJsonString Receives the text, replacing its content
+	 * @return True if the text is complete
+	 */
+	bool ToJsonString(FString& OutJsonString) const;
+
+	/**
+	 * True when the last load found a file that exists but cannot be used. The manifest is then empty, and saving it is refused.
+	 * It stays so until a later load succeeds or finds no file.
+	 */
+	bool IsUnusable() const;
+
+	/** Full path of the file that made this manifest unusable. Empty for a usable manifest. */
+	const FString& GetUnusableFilePath() const;
+
+	/** Entries whose TypeId was added after the last load or save, so another process would give these classes other TypeIds. */
+	TArray<FSGDynamicTextAssetTypeManifestEntry> GetUnsavedTypes() const;
+
+	/** Call after a successful SaveToFile to the manifest's own file. Clears the dirty flag and the list of unsaved types. */
+	void MarkSaved();
 
 	/**
 	 * Finds a local manifest entry by type ID. O(1) lookup.
@@ -164,7 +194,7 @@ public:
 	/** Returns true if the manifest has been modified since last save/load. */
 	bool IsDirty() const;
 
-	/** Clears all local entries and indices. Does not affect server overlay. */
+	/** Clears all local entries and indices. Does not affect server overlay, and an unusable manifest stays unusable. */
 	void Clear();
 
 	/**
@@ -234,6 +264,14 @@ public:
 
 private:
 
+	/**
+	 * Empties the manifest, blocks saving it, and logs the one Error for the file.
+	 *
+	 * @param FilePath Full path of the file that cannot be used
+	 * @param Reason Start of the Error, without a period at the end. Names the file.
+	 */
+	void MarkUnusable(const FString& FilePath, const FString& Reason);
+
 	/** Rebuilds the TypeId and ClassName lookup indices from the entries array. */
 	void RebuildIndices();
 
@@ -260,6 +298,12 @@ private:
 
 	/** Server overlay entries. Stored separately from local entries. */
 	TMap<FSGDynamicTextAssetTypeId, FSGDynamicTextAssetTypeManifestEntry> ServerOverlayEntries;
+
+	/** TypeIds that were added after the last load or save. */
+	TSet<FSGDynamicTextAssetTypeId> UnsavedTypeIds;
+
+	/** Full path of the file that the last load could not use. Empty when the manifest may be saved. */
+	FString UnusableFilePath;
 
 	/** Whether the manifest has been modified since last save/load. */
 	uint8 bIsDirty : 1 = 0;

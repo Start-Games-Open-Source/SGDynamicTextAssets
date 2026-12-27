@@ -10,6 +10,7 @@
 
 /**
  * Validates modified DTA files in a PreSubmit source control changelist.
+ * Skips the plugin's internal files folder, whose files are not DTAs.
  */
 UCLASS()
 class USGDynamicTextAssetChangelistValidator : public UEditorValidatorBase
@@ -27,4 +28,13 @@ public:
 		UObject* InAsset,
 		FDataValidationContext& InContext) override;
 	// ~UEditorValidatorBase overrides
+
+private:
+	/**
+	 * Returns whether the changelist check covers a modified file.
+	 *
+	 * @param FilePath Path of the modified file, absolute or relative to the project directory
+	 * @return True if the file has a supported DTA extension and is not under the plugin's internal files folder
+	 */
+	static bool ShouldValidateFile(const FString& FilePath);
 };

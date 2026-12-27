@@ -99,7 +99,13 @@ int32 LoadAllDynamicTextAssetsOfClass(UClass* DynamicTextAssetClass, bool bInclu
 Loads a dynamic text asset from file on a background thread. 
 File I/O and decompression (for binary files) happen off the game thread. 
 Object creation and deserialization happen on the game thread. 
-The callback is invoked on the game thread when complete.
+The callback runs exactly once on the game thread, also when the load fails or the
+subsystem is destroyed first. A failed load passes an empty provider and `false`. An
+empty path calls back before the function returns.
+
+`DynamicTextAssetClass` is optional. When it is `nullptr`, the class comes from the
+file's metadata after the read: the TypeId first, then the class name. If that class
+cannot be found, the load fails.
 
 ```cpp
 void LoadDynamicTextAssetFromFileAsync(
@@ -117,12 +123,13 @@ void LoadDynamicTextAssetFromFileAsync(
 ### LoadDynamicTextAssetAsync
 
 Loads by ID, automatically searching the file system to find the correct file. 
-An optional class hint speeds up the file search.
+An optional class hint speeds up the file search. When it is `nullptr`, the class comes
+from the file's metadata, exactly as in the by-file load.
 
-If the file's class cannot be resolved, the pending count is decremented before the
-callback receives an empty provider and `false`. If the subsystem is no longer valid
-when the found-file continuation runs, it logs a Warning and still invokes a bound
-failure callback, matching the by-file entry point.
+The callback runs exactly once on the game thread, also when no file matches the ID, the
+read fails, the class cannot be resolved, or the subsystem is destroyed first. A failed
+load passes an empty provider and `false`. An invalid or already cached ID calls back
+before the function returns.
 
 ```cpp
 void LoadDynamicTextAssetAsync(const FSGDynamicTextAssetId& Id, const UClass* ClassHint,
@@ -174,7 +181,7 @@ bool LoadSGDTAssetBundle(const FSGDynamicTextAssetId& Id, FName BundleName,
     FStreamableDelegate OnComplete = FStreamableDelegate());
 ```
 
-Retrieves the cached provider via `GetDynamicTextAsset(Id)`, extracts paths from `GetSGDTAssetBundleData().GetPathsForBundle()`, and uses `FStreamableManager` to async-load them. Returns true if an async load was initiated.
+Retrieves the cached provider via `GetDynamicTextAsset(Id)`, extracts paths from `GetSGDTAssetBundleData().GetPathsForBundle()`, and uses `FStreamableManager` to async-load them. Returns true if an async load was initiated. Null paths are skipped. When nothing is left to load, it returns false and never calls `OnComplete`.
 
 ### Load a Bundle Across All Cached DTAs
 
@@ -183,7 +190,7 @@ int32 LoadSGDTAssetBundleForAll(FName BundleName,
     FStreamableDelegate OnComplete = FStreamableDelegate());
 ```
 
-Iterates all cached providers, collects paths for the named bundle, and batch-loads them. Returns the number of DTAs that had matching bundles.
+Iterates all cached providers, collects paths for the named bundle, and batch-loads them. Returns the number of DTAs that had at least one path to load. Null paths are skipped. When no cached DTA has a path in the named bundle, it calls `OnComplete` at once and returns 0.
 
 ### Query Bundle Data
 
@@ -315,7 +322,7 @@ bool IsAsyncLoadInProgress() const { return PendingAsyncLoads.GetValue() > 0; }
 int32 GetPendingAsyncLoadCount() const { return PendingAsyncLoads.GetValue(); }
 ```
 
-The `PendingAsyncLoads` counter is an `FThreadSafeCounter` (atomic), safe to read from any thread. It is incremented before dispatching to the thread pool. The internal game-thread loader decrements on entry, before deserialization, caching, and completion callbacks. By-Id failures that bypass that loader decrement before invoking their failure callback while the subsystem is valid. Use completion callbacks, not a zero count alone, to consume a load's result.
+The `PendingAsyncLoads` counter is an `FThreadSafeCounter` (atomic), safe to read from any thread. It is incremented before dispatching to the thread pool. The internal game-thread loader decrements on entry, before deserialization, caching, and completion callbacks. A by-Id load that finds no file bypasses that loader and decrements before its failure callback while the subsystem is valid. Use completion callbacks, not a zero count alone, to consume a load's result.
 
 See [Async Loading and Threading](../Advanced/AsyncLoadingAndThreading.md) for the full async pipeline details.
 

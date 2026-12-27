@@ -30,7 +30,7 @@ bool USGDynamicTextAssetChangelistValidator::CanValidateAsset_Implementation(
 	const UDataValidationChangelist* changelist = static_cast<const UDataValidationChangelist*>(InObject);
 	for (const FString& filePath : changelist->ModifiedFiles)
 	{
-		if (!FSGDynamicTextAssetFileManager::GetSupportedExtensionForFile(filePath).IsEmpty())
+		if (ShouldValidateFile(filePath))
 		{
 			return true;
 		}
@@ -55,7 +55,7 @@ EDataValidationResult USGDynamicTextAssetChangelistValidator::ValidateLoadedAsse
 
 	for (const FString& filePath : changelist->ModifiedFiles)
 	{
-		if (FSGDynamicTextAssetFileManager::GetSupportedExtensionForFile(filePath).IsEmpty())
+		if (!ShouldValidateFile(filePath))
 		{
 			continue;
 		}
@@ -88,4 +88,19 @@ EDataValidationResult USGDynamicTextAssetChangelistValidator::ValidateLoadedAsse
 	}
 
 	return GetValidationResult();
+}
+
+bool USGDynamicTextAssetChangelistValidator::ShouldValidateFile(const FString& FilePath)
+{
+	if (FSGDynamicTextAssetFileManager::GetSupportedExtensionForFile(FilePath).IsEmpty())
+	{
+		return false;
+	}
+
+	// Changelist paths can be relative to the project directory, so resolve them before comparing folders.
+	const FString projectDir = FPaths::ConvertRelativePathToFull(FPaths::ProjectDir());
+	const FString absolutePath = FPaths::ConvertRelativePathToFull(projectDir, FilePath);
+
+	// The plugin's own files can have a DTA extension without being DTAs, for example the extender manifests.
+	return !FPaths::IsUnderDirectory(absolutePath, FSGDynamicTextAssetFileManager::GetInternalFilesRootPath());
 }

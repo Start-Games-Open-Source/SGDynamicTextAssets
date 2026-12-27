@@ -9,6 +9,9 @@
 #include "Dom/JsonValue.h"
 #include "Dom/JsonObject.h"
 #include "Internationalization/Regex.h"
+#include "Misc/ScopeExit.h"
+#include "Serialization/SGDTANumberText.h"
+#include "Serialization/SGDTAYamlText.h"
 #include "SGDynamicTextAssetLogs.h"
 #include "Statics/SGDTASlateStyles.h"
 #include "UObject/TextProperty.h"
@@ -112,8 +115,8 @@ namespace FSGDynamicTextAssetYamlSerializerInternals
             case EJson::Number:
             {
                 const double numValue = Value->AsNumber();
-                // If the value is an integer (no fractional part), store as integer for cleaner YAML output
-                if (FMath::IsNearlyEqual(numValue, FMath::RoundToDouble(numValue)) && FMath::Abs(numValue) < static_cast<double>(MAX_int64))
+                // If the value is exactly whole, store as integer for cleaner YAML output
+                if (numValue == FMath::RoundToDouble(numValue) && FMath::Abs(numValue) < static_cast<double>(MAX_int64))
                 {
                     return fkyaml::node(static_cast<int64>(numValue));
                 }
@@ -152,15 +155,18 @@ namespace FSGDynamicTextAssetYamlSerializerInternals
         }
     }
 
+    TSharedPtr<FJsonValue> YamlNodeToInstancedObjectJsonValue(const fkyaml::node& YamlNode, TSet<FString>& OutLostTexts);
+
     /**
      * Recursively converts a fkYAML node to a FJsonValue, using the property type to
      * produce the correct EJson variant expected by FJsonObjectConverter.
      *
      * @param YamlNode  Source YAML node
      * @param Property  The UE property descriptor describing the expected type
+     * @param OutLostTexts  Gets the name of each property that expects a text where the file has a mapping or a list
      * @return The reconstructed FJsonValue, or nullptr on failure
      */
-    TSharedPtr<FJsonValue> YamlNodeToJsonValue(const fkyaml::node& YamlNode, FProperty* Property)
+    TSharedPtr<FJsonValue> YamlNodeToJsonValue(const fkyaml::node& YamlNode, FProperty* Property, TSet<FString>& OutLostTexts)
     {
         if (!Property)
         {
@@ -241,17 +247,39 @@ namespace FSGDynamicTextAssetYamlSerializerInternals
             }
             if (YamlNode.is_float_number())
             {
-                return MakeShared<FJsonValueString>(FString::SanitizeFloat(YamlNode.get_value<double>()));
+                return MakeShared<FJsonValueString>(SGDTANumberText::ToExactText(YamlNode.get_value<double>()));
             }
             if (YamlNode.is_boolean())
             {
                 return MakeShared<FJsonValueString>(YamlNode.get_value<bool>() ? TEXT("true") : TEXT("false"));
+            }
+
+            // An empty value is just an empty text. A mapping or a list means that the text of the file is lost.
+            if (YamlNode.is_mapping() || YamlNode.is_sequence())
+            {
+                OutLostTexts.Add(Property->GetName());
             }
             return MakeShared<FJsonValueString>(TEXT(""));
         }
 
         if (FObjectPropertyBase* objProp = CastField<FObjectPropertyBase>(Property))
         {
+            // An instanced object is a mapping of its class and its values. Other nodes have only text.
+            if (FSGDynamicTextAssetSerializerBase::IsInstancedObjectProperty(Property))
+            {
+                if (CastField<FObjectProperty>(Property) && YamlNode.is_mapping())
+                {
+                    const TSharedPtr<FJsonValue> objectValue = YamlNodeToInstancedObjectJsonValue(YamlNode, OutLostTexts);
+                    if (objectValue.IsValid() && !objectValue->IsNull())
+                    {
+                        return objectValue;
+                    }
+
+                    // Without a value, the container would leave the entry out
+                    return MakeShared<FJsonValueString>(TEXT("None"));
+                }
+            }
+
             // Soft object/class references serialize as asset path strings
             if (YamlNode.is_string())
             {
@@ -267,7 +295,7 @@ namespace FSGDynamicTextAssetYamlSerializerInternals
             {
                 for (const fkyaml::node& child : YamlNode)
                 {
-                    TSharedPtr<FJsonValue> itemValue = YamlNodeToJsonValue(child, arrProp->Inner);
+                    TSharedPtr<FJsonValue> itemValue = YamlNodeToJsonValue(child, arrProp->Inner, OutLostTexts);
                     if (itemValue.IsValid())
                     {
                         items.Add(itemValue);
@@ -284,7 +312,7 @@ namespace FSGDynamicTextAssetYamlSerializerInternals
             {
                 for (const fkyaml::node& child : YamlNode)
                 {
-                    TSharedPtr<FJsonValue> itemValue = YamlNodeToJsonValue(child, setProp->ElementProp);
+                    TSharedPtr<FJsonValue> itemValue = YamlNodeToJsonValue(child, setProp->ElementProp, OutLostTexts);
                     if (itemValue.IsValid())
                     {
                         items.Add(itemValue);
@@ -303,7 +331,7 @@ namespace FSGDynamicTextAssetYamlSerializerInternals
                 for (auto& pair : YamlNode.map_items())
                 {
                     const FString keyStr = ToFString(pair.key().get_value<std::string>());
-                    TSharedPtr<FJsonValue> entryValue = YamlNodeToJsonValue(pair.value(), mapProp->ValueProp);
+                    TSharedPtr<FJsonValue> entryValue = YamlNodeToJsonValue(pair.value(), mapProp->ValueProp, OutLostTexts);
                     if (entryValue.IsValid())
                     {
                         obj->SetField(keyStr, entryValue);
@@ -331,9 +359,10 @@ namespace FSGDynamicTextAssetYamlSerializerInternals
                     const FString keyStr = ToFString(pair.key().get_value<std::string>());
                     for (TFieldIterator<FProperty> propIt(structProp->Struct); propIt; ++propIt)
                     {
-                        if (keyStr.Equals((*propIt)->GetName(), ESearchCase::IgnoreCase))
+                        // The authored name is the one in the file. A member of a Blueprint struct has a longer internal name.
+                        if (keyStr.Equals((*propIt)->GetAuthoredName(), ESearchCase::IgnoreCase))
                         {
-                            TSharedPtr<FJsonValue> fieldValue = YamlNodeToJsonValue(pair.value(), *propIt);
+                            TSharedPtr<FJsonValue> fieldValue = YamlNodeToJsonValue(pair.value(), *propIt, OutLostTexts);
                             if (fieldValue.IsValid())
                             {
                                 obj->SetField(keyStr, fieldValue);
@@ -366,7 +395,7 @@ namespace FSGDynamicTextAssetYamlSerializerInternals
         }
         if (YamlNode.is_float_number())
         {
-            return MakeShared<FJsonValueString>(FString::SanitizeFloat(YamlNode.get_value<double>()));
+            return MakeShared<FJsonValueString>(SGDTANumberText::ToExactText(YamlNode.get_value<double>()));
         }
         if (YamlNode.is_boolean())
         {
@@ -386,14 +415,21 @@ namespace FSGDynamicTextAssetYamlSerializerInternals
      * instanced objects by recursion.
      *
      * @param YamlNode The YAML mapping node containing the instanced object data
+     * @param OutLostTexts Gets the name of each property that expects a text where the file has a mapping or a list
      * @return FJsonValueObject with class key and property values, or FJsonValueNull for null objects
      */
-    TSharedPtr<FJsonValue> YamlNodeToInstancedObjectJsonValue(const fkyaml::node& YamlNode)
+    TSharedPtr<FJsonValue> YamlNodeToInstancedObjectJsonValue(const fkyaml::node& YamlNode, TSet<FString>& OutLostTexts)
     {
         // Null node means null sub-object
         if (YamlNode.is_null())
         {
             return MakeShared<FJsonValueNull>();
+        }
+
+        // Only text: None for an empty entry, or the path of an object that was not saved
+        if (YamlNode.is_string())
+        {
+            return MakeShared<FJsonValueString>(ToFString(YamlNode.get_value<std::string>()));
         }
 
         // Non-mapping node (e.g., empty scalar) also means null sub-object
@@ -408,8 +444,10 @@ namespace FSGDynamicTextAssetYamlSerializerInternals
             return MakeShared<FJsonValueNull>();
         }
 
-        // Read class name from the reserved key
-        const std::string classKey = ToStdString(FSGDynamicTextAssetSerializerBase::INSTANCED_OBJECT_CLASS_KEY);
+        // Read class name from the reserved key. Older versions wrote another key.
+        const std::string currentKey = ToStdString(FSGDynamicTextAssetSerializerBase::INSTANCED_OBJECT_CLASS_KEY);
+        const std::string legacyKey = ToStdString(FSGDynamicTextAssetSerializerBase::LEGACY_INSTANCED_OBJECT_CLASS_KEY);
+        const std::string& classKey = YamlNode.contains(currentKey) ? currentKey : legacyKey;
         if (!YamlNode.contains(classKey))
         {
             UE_LOG(LogSGDynamicTextAssetsRuntime, Warning,
@@ -452,8 +490,9 @@ namespace FSGDynamicTextAssetYamlSerializerInternals
         for (TFieldIterator<FProperty> propIt(resolvedClass); propIt; ++propIt)
         {
             FProperty* subProp = *propIt;
-            const std::string subPropName = ToStdString(subProp->GetName());
-            if (!YamlNode.contains(subPropName))
+            // Older versions wrote the names in these places with a lower-case first letter
+            std::string subPropName;
+            if (!FindKeyCaseInsensitive(YamlNode, ToStdString(subProp->GetName()), subPropName))
             {
                 continue;
             }
@@ -463,7 +502,7 @@ namespace FSGDynamicTextAssetYamlSerializerInternals
             {
                 if (CastField<FObjectProperty>(subProp))
                 {
-                    TSharedPtr<FJsonValue> nestedValue = YamlNodeToInstancedObjectJsonValue(YamlNode[subPropName]);
+                    TSharedPtr<FJsonValue> nestedValue = YamlNodeToInstancedObjectJsonValue(YamlNode[subPropName], OutLostTexts);
                     if (nestedValue.IsValid())
                     {
                         jsonObject->SetField(subProp->GetName(), nestedValue);
@@ -472,7 +511,7 @@ namespace FSGDynamicTextAssetYamlSerializerInternals
                 }
             }
 
-            TSharedPtr<FJsonValue> fieldValue = YamlNodeToJsonValue(YamlNode[subPropName], subProp);
+            TSharedPtr<FJsonValue> fieldValue = YamlNodeToJsonValue(YamlNode[subPropName], subProp, OutLostTexts);
             if (fieldValue.IsValid())
             {
                 jsonObject->SetField(subProp->GetName(), fieldValue);
@@ -730,7 +769,7 @@ bool FSGDynamicTextAssetYamlSerializer::SerializeProvider(const ISGDynamicTextAs
                         FScriptMapHelper mapHelper(mapProp, valuePtr);
                         TSharedRef<FJsonObject> mapObject = MakeShared<FJsonObject>();
 
-                        for (int32 i = 0; i < mapHelper.Num(); ++i)
+                        for (int32 i = 0; i < mapHelper.GetMaxIndex(); ++i)
                         {
                             if (mapHelper.IsValidIndex(i))
                             {
@@ -767,7 +806,7 @@ bool FSGDynamicTextAssetYamlSerializer::SerializeProvider(const ISGDynamicTextAs
         rootNode[FSGDynamicTextAssetYamlSerializerInternals::ToStdString(KEY_DATA)] = dataNode;
 
         // Serialize to YAML string
-        const std::string yamlStr = fkyaml::node::serialize(rootNode);
+        const std::string yamlStr = SGDTAYamlText::Write(MoveTemp(rootNode));
         OutString = FSGDynamicTextAssetYamlSerializerInternals::ToFString(yamlStr);
 
         // Serialize asset bundles via the extender system
@@ -979,8 +1018,14 @@ bool FSGDynamicTextAssetYamlSerializer::DeserializeProvider(const FString& InStr
         // If the extender modified the content, re-parse
         if (mutableContent != InString)
         {
-            const std::string reYamlStr = FSGDynamicTextAssetYamlSerializerInternals::ToStdString(mutableContent);
-            rootNode = fkyaml::node::deserialize(reYamlStr);
+            FString reparseError;
+            if (!FSGDynamicTextAssetYamlSerializerInternals::ParseYaml(mutableContent, rootNode, reparseError))
+            {
+                UE_LOG(LogSGDynamicTextAssetsRuntime, Error,
+                    TEXT("FSGDynamicTextAssetYamlSerializer::DeserializeProvider: Failed to parse the YAML text after the asset bundles were read: %s"),
+                    *reparseError);
+                return false;
+            }
             if (!rootNode.is_mapping())
             {
                 UE_LOG(LogSGDynamicTextAssetsRuntime, Error,
@@ -1027,6 +1072,19 @@ bool FSGDynamicTextAssetYamlSerializer::DeserializeProvider(const FString& InStr
 
         void* valuePtr = property->ContainerPtrToValuePtr<void>(providerObject);
 
+        // Logs one Warning for the property when it is done, because the loop goes on from many places
+        TSet<FString> lostTexts;
+        ON_SCOPE_EXIT
+        {
+            if (!lostTexts.IsEmpty())
+            {
+                UE_LOG(LogSGDynamicTextAssetsRuntime, Warning,
+                    TEXT("FSGDynamicTextAssetYamlSerializer::DeserializeProvider: DTA(%s, %s): property(%s) expects a text, but the file has a mapping or a list at (%s). Put the text in double quotes."),
+                    *OutProvider->GetDynamicTextAssetId().ToString(), *OutProvider->GetUserFacingId(), *property->GetName(),
+                    *FString::Join(lostTexts, TEXT(", ")));
+            }
+        };
+
         // Handle instanced object properties.
         // CPF_InstancedReference is on the FObjectProperty itself (single) or on
         // the container's inner/element/value property (TArray, TSet, TMap).
@@ -1036,7 +1094,7 @@ bool FSGDynamicTextAssetYamlSerializer::DeserializeProvider(const FString& InStr
         {
             if (const FObjectProperty* objectProp = CastField<FObjectProperty>(property))
             {
-                TSharedPtr<FJsonValue> jsonValue = FSGDynamicTextAssetYamlSerializerInternals::YamlNodeToInstancedObjectJsonValue(dataNode[propName]);
+                TSharedPtr<FJsonValue> jsonValue = FSGDynamicTextAssetYamlSerializerInternals::YamlNodeToInstancedObjectJsonValue(dataNode[propName], lostTexts);
                 if (!DeserializeValueToInstancedObject(jsonValue, objectProp, valuePtr, providerObject))
                 {
                     UE_LOG(LogSGDynamicTextAssetsRuntime, Warning,
@@ -1064,7 +1122,7 @@ bool FSGDynamicTextAssetYamlSerializer::DeserializeProvider(const FString& InStr
 
                         for (int32 i = 0; i < static_cast<int32>(seq.size()); ++i)
                         {
-                            TSharedPtr<FJsonValue> elemValue = FSGDynamicTextAssetYamlSerializerInternals::YamlNodeToInstancedObjectJsonValue(seq[i]);
+                            TSharedPtr<FJsonValue> elemValue = FSGDynamicTextAssetYamlSerializerInternals::YamlNodeToInstancedObjectJsonValue(seq[i], lostTexts);
                             if (!DeserializeValueToInstancedObject(elemValue, innerObjProp, arrayHelper.GetRawPtr(i), providerObject))
                             {
                                 UE_LOG(LogSGDynamicTextAssetsRuntime, Warning,
@@ -1101,7 +1159,7 @@ bool FSGDynamicTextAssetYamlSerializer::DeserializeProvider(const FString& InStr
                         for (int32 i = 0; i < static_cast<int32>(seq.size()); ++i)
                         {
                             const int32 newIndex = setHelper.AddDefaultValue_Invalid_NeedsRehash();
-                            TSharedPtr<FJsonValue> elemValue = FSGDynamicTextAssetYamlSerializerInternals::YamlNodeToInstancedObjectJsonValue(seq[i]);
+                            TSharedPtr<FJsonValue> elemValue = FSGDynamicTextAssetYamlSerializerInternals::YamlNodeToInstancedObjectJsonValue(seq[i], lostTexts);
                             if (!DeserializeValueToInstancedObject(elemValue, elemObjProp, setHelper.GetElementPtr(newIndex), providerObject))
                             {
                                 UE_LOG(LogSGDynamicTextAssetsRuntime, Warning,
@@ -1145,7 +1203,7 @@ bool FSGDynamicTextAssetYamlSerializer::DeserializeProvider(const FString& InStr
                             mapProp->KeyProp->ImportText_Direct(*keyStr, keyPtr, nullptr, PPF_None);
 
                             uint8* valPtr = mapHelper.GetValuePtr(newIndex);
-                            TSharedPtr<FJsonValue> elemValue = FSGDynamicTextAssetYamlSerializerInternals::YamlNodeToInstancedObjectJsonValue(pair.value());
+                            TSharedPtr<FJsonValue> elemValue = FSGDynamicTextAssetYamlSerializerInternals::YamlNodeToInstancedObjectJsonValue(pair.value(), lostTexts);
                             if (!DeserializeValueToInstancedObject(elemValue, valueObjProp, valPtr, providerObject))
                             {
                                 UE_LOG(LogSGDynamicTextAssetsRuntime, Warning,
@@ -1167,10 +1225,10 @@ bool FSGDynamicTextAssetYamlSerializer::DeserializeProvider(const FString& InStr
             }
         }
 
-        TSharedPtr<FJsonValue> jsonValue = FSGDynamicTextAssetYamlSerializerInternals::YamlNodeToJsonValue(dataNode[propName], property);
+        TSharedPtr<FJsonValue> jsonValue = FSGDynamicTextAssetYamlSerializerInternals::YamlNodeToJsonValue(dataNode[propName], property, lostTexts);
         if (jsonValue.IsValid())
         {
-            if (!DeserializeValueToProperty(jsonValue, property, valuePtr))
+            if (!DeserializeValueToOwnedProperty(jsonValue, property, valuePtr, providerObject))
             {
                 UE_LOG(LogSGDynamicTextAssetsRuntime, Warning, TEXT("FSGDynamicTextAssetYamlSerializer: Failed to deserialize property(%s) on OutProvider(%s)"),
                     *property->GetName(), *GetNameSafe(providerObject));
@@ -1407,7 +1465,7 @@ bool FSGDynamicTextAssetYamlSerializer::UpdateFieldsInPlace(FString& InOutConten
     {
         try
         {
-            const std::string yamlStr = fkyaml::node::serialize(rootNode);
+            const std::string yamlStr = SGDTAYamlText::Write(MoveTemp(rootNode));
             InOutContents = FSGDynamicTextAssetYamlSerializerInternals::ToFString(yamlStr);
         }
         catch (const fkyaml::exception& e)
@@ -1463,7 +1521,7 @@ FString FSGDynamicTextAssetYamlSerializer::GetDefaultFileContent(const UClass* D
         // Empty data block
         rootNode[FSGDynamicTextAssetYamlSerializerInternals::ToStdString(KEY_DATA)] = fkyaml::node::mapping();
 
-        const std::string yamlStr = fkyaml::node::serialize(rootNode);
+        const std::string yamlStr = SGDTAYamlText::Write(MoveTemp(rootNode));
         return FSGDynamicTextAssetYamlSerializerInternals::ToFString(yamlStr);
     }
     catch (const fkyaml::exception& e)

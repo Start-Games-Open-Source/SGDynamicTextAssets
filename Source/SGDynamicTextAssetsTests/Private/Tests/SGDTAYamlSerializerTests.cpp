@@ -5,6 +5,7 @@
 #include "Serialization/SGDTAYamlSerializer.h"
 #include "Core/SGDynamicTextAssetTypeId.h"
 #include "Management/SGDynamicTextAssetFileInfo.h"
+#include "Tests/SGDTAGameplayTagTestUtils.h"
 #include "Tests/SGDTAYamlUnitTest.h"
 
 // Helper utilities shared across YAML serializer tests.
@@ -245,6 +246,91 @@ bool FSGDynamicTextAssetYamlSerializer_Roundtrip_PreservesBasicProperties::RunTe
 	source->TestMeshRef = FSoftObjectPath(TEXT("/Game/Test/SwordMesh.SwordMesh"));
 	const FSGDynamicTextAssetId referenceId(FGuid(0x11112222, 0x33334444, 0x55556666, 0x77778888));
 	source->TestRef.SetId(referenceId);
+	source->TestPreciseDoubles = { 0.33333333333333331, 123456.789, 1234567.5, 0.000000001, 2.9999999999999996 };
+	source->TestPreciseFloats = { 0.1f, 0.33333334f };
+	source->TestColonTexts = { TEXT("Before"), TEXT("Title:"), TEXT("After") };
+	source->TestColonStruct.AlphaText = TEXT("Title:");
+	source->TestColonStruct.MiddleCount = 7;
+	source->TestColonStruct.OmegaText = TEXT("Title:");
+	source->TestColonStructs = { source->TestColonStruct, source->TestColonStruct };
+	source->TestColonStructs[1].MiddleCount = 8;
+	source->TestGameplayTag = SGDTAGameplayTagTestUtils::MakeTag(TEXT("SGDTATest.Damage.Fire"));
+	source->TestGameplayTags.AddTag(SGDTAGameplayTagTestUtils::MakeTag(TEXT("SGDTATest.Damage.Ice")));
+	source->TestGameplayTags.AddTag(SGDTAGameplayTagTestUtils::MakeTag(TEXT("SGDTATest.Armor")));
+
+	// Compares the exact numbers, the texts that end with a colon and the gameplay tags. Numbers are compared without a tolerance.
+	const auto checkExactValues = [this, source](const USGDynamicTextAssetYamlUnitTest* Target, const TCHAR* Label, const FString& ExpectedFirstText)
+	{
+		TestEqual(FString::Printf(TEXT("%s: TestPreciseDoubles count should match"), Label),
+			Target->TestPreciseDoubles.Num(), source->TestPreciseDoubles.Num());
+		for (int32 index = 0; index < source->TestPreciseDoubles.Num(); ++index)
+		{
+			if (Target->TestPreciseDoubles.IsValidIndex(index))
+			{
+				TestTrue(FString::Printf(TEXT("%s: TestPreciseDoubles[%d] should be exactly %.17g, is %.17g"),
+					Label, index, source->TestPreciseDoubles[index], Target->TestPreciseDoubles[index]),
+					Target->TestPreciseDoubles[index] == source->TestPreciseDoubles[index]);
+			}
+		}
+
+		TestEqual(FString::Printf(TEXT("%s: TestPreciseFloats count should match"), Label),
+			Target->TestPreciseFloats.Num(), source->TestPreciseFloats.Num());
+		for (int32 index = 0; index < source->TestPreciseFloats.Num(); ++index)
+		{
+			if (Target->TestPreciseFloats.IsValidIndex(index))
+			{
+				TestTrue(FString::Printf(TEXT("%s: TestPreciseFloats[%d] should be exactly %.17g, is %.17g"),
+					Label, index, source->TestPreciseFloats[index], Target->TestPreciseFloats[index]),
+					Target->TestPreciseFloats[index] == source->TestPreciseFloats[index]);
+			}
+		}
+
+		TestEqual(FString::Printf(TEXT("%s: TestColonTexts count should match"), Label),
+			Target->TestColonTexts.Num(), source->TestColonTexts.Num());
+		for (int32 index = 0; index < source->TestColonTexts.Num(); ++index)
+		{
+			if (Target->TestColonTexts.IsValidIndex(index))
+			{
+				TestEqual(FString::Printf(TEXT("%s: TestColonTexts[%d] should match"), Label, index),
+					Target->TestColonTexts[index], source->TestColonTexts[index]);
+			}
+		}
+
+		TestEqual(FString::Printf(TEXT("%s: TestColonStruct.AlphaText should match"), Label),
+			Target->TestColonStruct.AlphaText, ExpectedFirstText);
+		TestEqual(FString::Printf(TEXT("%s: TestColonStruct.MiddleCount should match"), Label),
+			Target->TestColonStruct.MiddleCount, source->TestColonStruct.MiddleCount);
+		TestEqual(FString::Printf(TEXT("%s: TestColonStruct.OmegaText should match"), Label),
+			Target->TestColonStruct.OmegaText, source->TestColonStruct.OmegaText);
+
+		TestEqual(FString::Printf(TEXT("%s: TestColonStructs count should match"), Label),
+			Target->TestColonStructs.Num(), source->TestColonStructs.Num());
+		for (int32 index = 0; index < source->TestColonStructs.Num(); ++index)
+		{
+			if (Target->TestColonStructs.IsValidIndex(index))
+			{
+				TestEqual(FString::Printf(TEXT("%s: TestColonStructs[%d].AlphaText should match"), Label, index),
+					Target->TestColonStructs[index].AlphaText, ExpectedFirstText);
+				TestEqual(FString::Printf(TEXT("%s: TestColonStructs[%d].MiddleCount should match"), Label, index),
+					Target->TestColonStructs[index].MiddleCount, source->TestColonStructs[index].MiddleCount);
+				TestEqual(FString::Printf(TEXT("%s: TestColonStructs[%d].OmegaText should match"), Label, index),
+					Target->TestColonStructs[index].OmegaText, source->TestColonStructs[index].OmegaText);
+			}
+		}
+
+		TestTrue(FString::Printf(TEXT("%s: TestGameplayTag should match"), Label),
+			Target->TestGameplayTag == source->TestGameplayTag);
+		TestEqual(FString::Printf(TEXT("%s: TestGameplayTags count should match"), Label),
+			Target->TestGameplayTags.Num(), 2);
+		for (const FGameplayTag& expectedTag : source->TestGameplayTags)
+		{
+			TestTrue(FString::Printf(TEXT("%s: TestGameplayTags should contain '%s'"), Label, *expectedTag.ToString()),
+				Target->TestGameplayTags.HasTagExact(expectedTag));
+		}
+	};
+
+	// Text of the populated row that can be loaded. The checks below the sparse row use it too.
+	FString loadableYaml;
 
 	FSGDynamicTextAssetYamlSerializer serializer;
 	FString yamlString;
@@ -320,7 +406,75 @@ bool FSGDynamicTextAssetYamlSerializer_Roundtrip_PreservesBasicProperties::RunTe
 			TestTrue(TEXT("Populated row: TestRef ID should match after YAML round-trip"),
 				target->TestRef.GetId() == referenceId);
 		}
+
+		const TCHAR* expectedFileTexts[] = {
+			TEXT("- 0.3333333333333333\n"),
+			TEXT("- 123456.789\n"),
+			TEXT("- 1234567.5\n"),
+			TEXT("- 1e-09\n"),
+			TEXT("- 2.9999999999999996\n"),
+			TEXT("- 0.10000000149011612\n"),
+			TEXT("- 0.3333333432674408\n"),
+			TEXT("- \"Title:\"\n"),
+			TEXT("alphaText: \"Title:\"\n"),
+			TEXT("omegaText: \"Title:\"\n"),
+			TEXT("TestName: Excalibur\n"),
+			TEXT("TestCount: 42\n")
+		};
+		for (const TCHAR* expectedFileText : expectedFileTexts)
+		{
+			TestTrue(FString::Printf(TEXT("Populated row: the file should contain '%s'"), *FString(expectedFileText).TrimEnd()),
+				yamlString.Contains(expectedFileText, ESearchCase::CaseSensitive));
+		}
+
+		loadableYaml = yamlString;
+		FString expectedFirstText = TEXT("Title:");
+		bool bLoadable = bDeserialized;
+		if (!bLoadable)
+		{
+			// A bad text in the first entry of a block makes the whole file unreadable and hides all other results.
+			// So the other values are checked with a normal text in this place.
+			loadableYaml = yamlString.Replace(TEXT("alphaText: Title:"), TEXT("alphaText: Title"), ESearchCase::CaseSensitive);
+			expectedFirstText = TEXT("Title");
+			target = NewObject<USGDynamicTextAssetYamlUnitTest>();
+			bLoadable = serializer.DeserializeProvider(loadableYaml, target, bMigrated);
+			TestTrue(TEXT("Populated row: deserialization with a normal first text should succeed"), bLoadable);
+		}
+
+		if (bLoadable)
+		{
+			checkExactValues(target, TEXT("After load"), expectedFirstText);
+
+			const FString numberAsTextYaml = loadableYaml.Replace(
+				TEXT("TestName: Excalibur"), TEXT("TestName: 1.23456789"), ESearchCase::CaseSensitive);
+			USGDynamicTextAssetYamlUnitTest* numberAsTextTarget = NewObject<USGDynamicTextAssetYamlUnitTest>();
+			TestTrue(TEXT("Number as text: deserialization should succeed"),
+				serializer.DeserializeProvider(numberAsTextYaml, numberAsTextTarget, bMigrated));
+			TestEqual(TEXT("Number as text: TestName should keep all digits"), numberAsTextTarget->TestName, TEXT("1.23456789"));
+
+			FString renamedYaml = loadableYaml;
+			TMap<FString, FString> nameUpdate;
+			nameUpdate.Add(ISGDynamicTextAssetSerializer::KEY_USER_FACING_ID, TEXT("renamed_sword"));
+			TestTrue(TEXT("After rename: UpdateFieldsInPlace should succeed"), serializer.UpdateFieldsInPlace(renamedYaml, nameUpdate));
+			USGDynamicTextAssetYamlUnitTest* renamedTarget = NewObject<USGDynamicTextAssetYamlUnitTest>();
+			if (TestTrue(TEXT("After rename: deserialization should succeed"),
+				serializer.DeserializeProvider(renamedYaml, renamedTarget, bMigrated)))
+			{
+				TestEqual(TEXT("After rename: UserFacingId should match"), renamedTarget->GetUserFacingId(), TEXT("renamed_sword"));
+				checkExactValues(renamedTarget, TEXT("After rename"), expectedFirstText);
+			}
+		}
 	}
+
+	// A number with an anchor and a tag, and an alias to it, stay as they are. Only people write them, never the plugin.
+	FString anchorYaml = SGYamlSerializerTestUtils::BuildValidYaml().Replace(
+		TEXT("data: {}"), TEXT("data:\n  A: &n !!float 1.5\n  B: *n"), ESearchCase::CaseSensitive);
+	TMap<FString, FString> versionUpdate;
+	versionUpdate.Add(ISGDynamicTextAssetSerializer::KEY_VERSION, TEXT("1.0.1"));
+	TestTrue(TEXT("Anchor: UpdateFieldsInPlace should succeed"), serializer.UpdateFieldsInPlace(anchorYaml, versionUpdate));
+	TestTrue(TEXT("Anchor: the version should be updated"), anchorYaml.Contains(TEXT("version: 1.0.1"), ESearchCase::CaseSensitive));
+	TestTrue(TEXT("Anchor: number, anchor and tag should stay"), anchorYaml.Contains(TEXT("A: &n !!float 1.5\n"), ESearchCase::CaseSensitive));
+	TestTrue(TEXT("Anchor: alias should stay"), anchorYaml.Contains(TEXT("B: *n"), ESearchCase::CaseSensitive));
 
 	USGDynamicTextAssetYamlUnitTest* sparseSource = NewObject<USGDynamicTextAssetYamlUnitTest>();
 	sparseSource->SetUserFacingId(TEXT("thunder_hammer"));
@@ -356,6 +510,18 @@ bool FSGDynamicTextAssetYamlSerializer_Roundtrip_PreservesBasicProperties::RunTe
 				sparseTarget->GetUserFacingId(), TEXT("thunder_hammer"));
 		}
 	}
+
+	// A text without its quotes is a mapping in the file, so the load warns about it once. An empty value logs nothing.
+	// The warning is registered only here, because the checks above count the registered messages.
+	AddExpectedMessage(TEXT("test_sword\\): property\\(.*\\) expects a text"), EAutomationExpectedMessageFlags::Contains, 1);
+	const FString unquotedYaml = loadableYaml
+		.Replace(TEXT("- \"Title:\""), TEXT("- Title:"), ESearchCase::CaseSensitive)
+		.Replace(TEXT("TestName: Excalibur"), TEXT("TestName: null"), ESearchCase::CaseSensitive);
+	USGDynamicTextAssetYamlUnitTest* unquotedTarget = NewObject<USGDynamicTextAssetYamlUnitTest>();
+	bool bUnquotedMigrated;
+	TestTrue(TEXT("Text without quotes: deserialization should succeed"),
+		serializer.DeserializeProvider(unquotedYaml, unquotedTarget, bUnquotedMigrated));
+	TestTrue(TEXT("Text without quotes: an empty value should give an empty text"), unquotedTarget->TestName.IsEmpty());
 
 	return true;
 }

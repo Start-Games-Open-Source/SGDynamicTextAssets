@@ -724,4 +724,110 @@ bool FSGDTADataValidation_Changelist_PreSubmitPreservesEarlierFailure::RunTest(c
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FSGDTADataValidation_Changelist_InternalFilesIgnored,
+	"Plugins.StartGames.SGDynamicTextAssets.Editor.DataValidation.Changelist.InternalFilesIgnored",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FSGDTADataValidation_Changelist_InternalFilesIgnored::RunTest(const FString&)
+{
+	using namespace SGDTADataValidationTestUtils;
+	FScopedTestState testState;
+	static_cast<void>(testState);
+	FScopedTestDirectory testDirectory;
+
+	UEditorValidatorBase* validator = FindChangelistValidator(*this);
+	if (validator == nullptr)
+	{
+		return false;
+	}
+
+	// The manifest is tracked in source control, so this test only passes its path and never writes to it.
+	const FString manifestFileName = TEXT("DTA_AssetBundles_Extenders.dta.json");
+	const FString manifestFilePath = FPaths::ConvertRelativePathToFull(FPaths::Combine(
+		FSGDynamicTextAssetFileManager::GetSerializerExtendersPath(),
+		manifestFileName));
+	if (!TestTrue(TEXT("The extender manifest should exist"), FPaths::FileExists(manifestFilePath)))
+	{
+		return false;
+	}
+
+	const FString invalidFilePath = FPaths::Combine(testDirectory.GetDirectory(), TEXT("Invalid.dta.json"));
+	if (!WriteTestAssetFile(*this, invalidFilePath, FString()))
+	{
+		return false;
+	}
+
+	UDataValidationChangelist* changelist = NewObject<UDataValidationChangelist>();
+	if (!TestNotNull(TEXT("The hand-built changelist should be created"), changelist))
+	{
+		return false;
+	}
+
+	const FAssetData changelistAssetData(changelist);
+	const auto canValidateFiles =
+		[validator, changelist, &changelistAssetData](const TArray<FString>& ModifiedFiles) -> bool
+		{
+			changelist->ModifiedFiles = ModifiedFiles;
+			TArray<FAssetData> associatedObjects;
+			FDataValidationContext context(false, EDataValidationUsecase::PreSubmit, associatedObjects);
+			return validator->CanValidateAsset_Implementation(changelistAssetData, changelist, context);
+		};
+
+	const FString manifestRelativePath = MakeProjectRelativePath(manifestFilePath);
+	const FString manifestIndirectPath = FPaths::Combine(TEXT("Content/.."), manifestRelativePath);
+	const FString invalidRelativePath = MakeProjectRelativePath(invalidFilePath);
+
+	TestFalse(
+		TEXT("A changelist without DTA files should be declined"),
+		canValidateFiles({ TEXT("Content/Readme.txt") }));
+	TestFalse(
+		TEXT("An internal file with a project-relative path should be declined"),
+		canValidateFiles({ manifestRelativePath }));
+	TestFalse(
+		TEXT("An internal file with an absolute path should be declined"),
+		canValidateFiles({ manifestFilePath }));
+	TestFalse(
+		TEXT("An internal file with a path that is not normalized should be declined"),
+		canValidateFiles({ manifestIndirectPath }));
+	TestTrue(
+		TEXT("A changelist with an internal file and a DTA should be accepted"),
+		canValidateFiles({ manifestRelativePath, invalidRelativePath }));
+
+	// CanValidateAsset does not read the files, so this one does not have to exist.
+	TestTrue(
+		TEXT("A folder whose name only starts with the internal folder's name should not count as internal"),
+		canValidateFiles({ TEXT("Content/_SGDynamicTextAssetsCooked/Lookalike.dta.json") }));
+
+	changelist->ModifiedFiles = { manifestRelativePath };
+	TArray<FAssetData> internalAssociatedObjects;
+	FDataValidationContext internalContext(
+		false,
+		EDataValidationUsecase::PreSubmit,
+		internalAssociatedObjects);
+	const EDataValidationResult internalResult =
+		validator->ValidateLoadedAsset(changelistAssetData, changelist, internalContext);
+	TestTrue(
+		TEXT("A changelist with only an internal file should not be validated"),
+		internalResult == EDataValidationResult::NotValidated);
+	TestTrue(TEXT("An internal file alone should add no issues"), internalContext.GetIssues().IsEmpty());
+
+	changelist->ModifiedFiles = { manifestRelativePath, invalidRelativePath };
+	TArray<FAssetData> mixedAssociatedObjects;
+	FDataValidationContext mixedContext(
+		false,
+		EDataValidationUsecase::PreSubmit,
+		mixedAssociatedObjects);
+	const EDataValidationResult mixedResult =
+		validator->ValidateLoadedAsset(changelistAssetData, changelist, mixedContext);
+	const FString mixedIssueText = GetContextIssueText(mixedContext);
+	TestTrue(
+		TEXT("A broken DTA next to an internal file should fail the changelist"),
+		mixedResult == EDataValidationResult::Invalid);
+	TestEqual(TEXT("Only the broken DTA should add an issue"), mixedContext.GetIssues().Num(), 1);
+	TestTrue(TEXT("The failure should name the broken DTA"), mixedIssueText.Contains(invalidRelativePath));
+	TestFalse(TEXT("The failure should not name the internal file"), mixedIssueText.Contains(manifestFileName));
+	return true;
+}
+
 #endif // WITH_DEV_AUTOMATION_TESTS

@@ -6,6 +6,7 @@
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 #include "Serialization/SGDTASerializer.h"
+#include "Serialization/SGDTAYamlText.h"
 #include "SGDynamicTextAssetLogs.h"
 #include "Statics/SGDTAConstants.h"
 #include "XmlFile.h"
@@ -400,7 +401,7 @@ void USGDTADefaultAssetBundleExtender::SerializeBundlesYaml(
 
 		rootNode[ToStdString(ISGDynamicTextAssetSerializer::KEY_SGDT_ASSET_BUNDLES)] = bundlesNode;
 
-		const std::string outputStr = fkyaml::node::serialize(rootNode);
+		const std::string outputStr = SGDTAYamlText::Write(MoveTemp(rootNode));
 		InOutContent = ToFString(outputStr);
 	}
 	catch (const fkyaml::exception& e)

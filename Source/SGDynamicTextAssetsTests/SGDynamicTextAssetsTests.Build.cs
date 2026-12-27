@@ -15,6 +15,7 @@ public class SGDynamicTextAssetsTests : ModuleRules
             "DataValidation",
             "DeveloperToolSettings",
             "Engine",
+            "GameplayTags",
             "Json",
             "PropertyEditor",
             "SGDynamicTextAssetsEditor",

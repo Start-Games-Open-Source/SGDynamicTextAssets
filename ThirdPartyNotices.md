@@ -7,7 +7,7 @@ libraries used by the SGDynamicTextAssets plugin.
 
 ## fkYAML
 
-- **Source:** <https://github.com/Start-Games/fkYAML> (fork of <https://github.com/fktn-k/fkYAML>)
+- **Source:** <https://github.com/Start-Games-Open-Source/fkYAML> (fork of <https://github.com/fktn-k/fkYAML>)
 - **License:** MIT
 - **Copyright:** Copyright (c) 2023-2025 Kensuke Fukutani
 - **Usage:** Header-only C++ YAML library used by `FSGDynamicTextAssetYamlSerializer` for

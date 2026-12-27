@@ -4,6 +4,7 @@
 
 #include "SGDTAEditorLogs.h"
 #include "Management/SGDTAFileManager.h"
+#include "Management/SGDTAManifestSavePolicy.h"
 #include "Serialization/SGDTASerializer.h"
 #include "Dom/JsonObject.h"
 #include "Dom/JsonValue.h"
@@ -12,12 +13,27 @@
 #include "Serialization/JsonSerializer.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
+#include "HAL/FileManager.h"
 #include "HAL/PlatformFileManager.h"
 
 static const FString MANIFEST_SCHEMA_ID = TEXT("dta_project_manifest");
 
 bool FSGDTAProjectManifest::SaveToFile(const FString& FilePath) const
 {
+	if (IsUnusable())
+	{
+		UE_LOG(LogSGDynamicTextAssetsEditor, Verbose,
+			TEXT("FSGDTAProjectManifest::SaveToFile: Not saved to %s, because the last load found the unusable file %s"),
+			*FilePath, *UnusableFilePath);
+		return false;
+	}
+	if (!FSGDTAManifestSavePolicy::CanSaveManifests())
+	{
+		UE_LOG(LogSGDynamicTextAssetsEditor, Verbose,
+			TEXT("FSGDTAProjectManifest::SaveToFile: Not saved to %s, because only an editor session saves manifests"), *FilePath);
+		return false;
+	}
+
 	TSharedRef<FJsonObject> rootObject = MakeShared<FJsonObject>();
 	rootObject->SetStringField(TEXT("schema"), MANIFEST_SCHEMA_ID);
 	rootObject->SetNumberField(TEXT("organizationVersion"), OrganizationVersion);
@@ -96,11 +112,22 @@ bool FSGDTAProjectManifest::SaveToFile(const FString& FilePath) const
 
 bool FSGDTAProjectManifest::LoadFromFile(const FString& FilePath)
 {
-	FString fileContents;
-	if (!FFileHelper::LoadFileToString(fileContents, *FilePath))
+	UnusableFilePath.Empty();
+
+	if (!IFileManager::Get().FileExists(*FilePath))
 	{
 		UE_LOG(LogSGDynamicTextAssetsEditor, Verbose,
 			TEXT("FSGDTAProjectManifest::LoadFromFile: File not found: %s"), *FilePath);
+		return false;
+	}
+
+	// From here on the file exists, so a failure makes it unusable: a save would replace content that was not read
+	const FString fullPath = FPaths::ConvertRelativePathToFull(FilePath);
+
+	FString fileContents;
+	if (!FFileHelper::LoadFileToString(fileContents, *FilePath))
+	{
+		Internal_MarkUnusable(fullPath, FString::Printf(TEXT("Failed to read %s"), *fullPath));
 		return false;
 	}
 
@@ -108,8 +135,7 @@ bool FSGDTAProjectManifest::LoadFromFile(const FString& FilePath)
 	TSharedRef<TJsonReader<>> reader = TJsonReaderFactory<>::Create(fileContents);
 	if (!FJsonSerializer::Deserialize(reader, rootObject) || !rootObject.IsValid())
 	{
-		UE_LOG(LogSGDynamicTextAssetsEditor, Warning,
-			TEXT("FSGDTAProjectManifest::LoadFromFile: Failed to parse JSON: %s"), *FilePath);
+		Internal_MarkUnusable(fullPath, FString::Printf(TEXT("Failed to parse JSON: %s"), *fullPath));
 		return false;
 	}
 
@@ -117,41 +143,61 @@ bool FSGDTAProjectManifest::LoadFromFile(const FString& FilePath)
 	FString schema;
 	if (!rootObject->TryGetStringField(TEXT("schema"), schema) || schema != MANIFEST_SCHEMA_ID)
 	{
-		UE_LOG(LogSGDynamicTextAssetsEditor, Warning,
-			TEXT("FSGDTAProjectManifest::LoadFromFile: Invalid or missing schema field in %s (got '%s')"),
-			*FilePath, *schema);
+		Internal_MarkUnusable(fullPath, FString::Printf(
+			TEXT("Invalid or missing schema field in %s (got '%s')"), *fullPath, *schema));
 		return false;
 	}
 
-	OrganizationVersion = static_cast<int32>(rootObject->GetNumberField(TEXT("organizationVersion")));
+	// Validate version. An older one loads, so that the caller can migrate it.
+	int32 organizationVersion = 0;
+	if (!rootObject->TryGetNumberField(TEXT("organizationVersion"), organizationVersion))
+	{
+		Internal_MarkUnusable(fullPath, FString::Printf(TEXT("No organizationVersion number in %s"), *fullPath));
+		return false;
+	}
+	if (organizationVersion > CURRENT_ORGANIZATION_VERSION)
+	{
+		Internal_MarkUnusable(fullPath, FString::Printf(
+			TEXT("Unsupported organizationVersion %d (max supported: %d) in %s, which a newer version of the plugin wrote"),
+			organizationVersion, CURRENT_ORGANIZATION_VERSION, *fullPath));
+		return false;
+	}
+
+	// Every version of the manifest has both lists, even when they are empty
+	const TArray<TSharedPtr<FJsonValue>>* typeManifestsArray = nullptr;
+	if (!rootObject->TryGetArrayField(TEXT("typeManifests"), typeManifestsArray))
+	{
+		Internal_MarkUnusable(fullPath, FString::Printf(TEXT("No typeManifests list in %s"), *fullPath));
+		return false;
+	}
+	const TArray<TSharedPtr<FJsonValue>>* extenderManifestsArray = nullptr;
+	if (!rootObject->TryGetArrayField(TEXT("extenderManifests"), extenderManifestsArray))
+	{
+		Internal_MarkUnusable(fullPath, FString::Printf(TEXT("No extenderManifests list in %s"), *fullPath));
+		return false;
+	}
+
+	OrganizationVersion = organizationVersion;
 
 	// Type manifests
 	TypeManifestRelativePaths.Empty();
-	const TArray<TSharedPtr<FJsonValue>>* typeManifestsArray;
-	if (rootObject->TryGetArrayField(TEXT("typeManifests"), typeManifestsArray))
+	for (const TSharedPtr<FJsonValue>& value : *typeManifestsArray)
 	{
-		for (const TSharedPtr<FJsonValue>& value : *typeManifestsArray)
+		FString path;
+		if (value->TryGetString(path))
 		{
-			FString path;
-			if (value->TryGetString(path))
-			{
-				TypeManifestRelativePaths.Add(MoveTemp(path));
-			}
+			TypeManifestRelativePaths.Add(MoveTemp(path));
 		}
 	}
 
 	// Extender manifests
 	ExtenderManifestRelativePaths.Empty();
-	const TArray<TSharedPtr<FJsonValue>>* extenderManifestsArray;
-	if (rootObject->TryGetArrayField(TEXT("extenderManifests"), extenderManifestsArray))
+	for (const TSharedPtr<FJsonValue>& value : *extenderManifestsArray)
 	{
-		for (const TSharedPtr<FJsonValue>& value : *extenderManifestsArray)
+		FString path;
+		if (value->TryGetString(path))
 		{
-			FString path;
-			if (value->TryGetString(path))
-			{
-				ExtenderManifestRelativePaths.Add(MoveTemp(path));
-			}
+			ExtenderManifestRelativePaths.Add(MoveTemp(path));
 		}
 	}
 
@@ -237,6 +283,20 @@ bool FSGDTAProjectManifest::IsCurrentVersion() const
 bool FSGDTAProjectManifest::IsLoaded() const
 {
 	return bIsLoaded;
+}
+
+bool FSGDTAProjectManifest::IsUnusable() const
+{
+	return !UnusableFilePath.IsEmpty();
+}
+
+void FSGDTAProjectManifest::Internal_MarkUnusable(const FString& FilePath, const FString& Reason)
+{
+	UnusableFilePath = FilePath;
+
+	UE_LOG(LogSGDynamicTextAssetsEditor, Error,
+		TEXT("FSGDTAProjectManifest::LoadFromFile: %s. The plugin does not write to this file until it is repaired. Repair the file or restore it from source control, then restart the editor."),
+		*Reason);
 }
 
 const TArray<FString>& FSGDTAProjectManifest::GetTypeManifestPaths() const

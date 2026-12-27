@@ -61,6 +61,12 @@ The `data` object contains all serialized UPROPERTY fields. The serializer uses 
 
 > **Note:** `TSubclassOf` is a hard reference and is not supported. Use `TSoftClassPtr` instead for class references in dynamic text assets.
 
+> **Blueprint structs:** Give each member of a struct that you made in the editor a name of your own that has only letters, digits and `_`. A packaged game may not find a member with a space or another special character in its name, or a member that still has the name it got when it was added. The member then has its default value there. If you rename a member later, change its name in the DTA files too. This is true for JSON, XML and YAML.
+
+A `float` or `double` property keeps all its digits in the file, except for the numbers in this limit:
+
+> **Limit in every file format (JSON, XML and YAML):** Numbers in an `FInstancedStruct` or a `TOptional` property, and `float` or `double` values in the keys of a map, keep only six places after the point. Two keys that are equal after rounding to six places become one entry.
+
 ## FSGDynamicTextAssetJsonSerializer
 
 The default serializer implementation for the `.dta.json` format. Inherits from `FSGDynamicTextAssetSerializerBase` and implements the full `ISGDynamicTextAssetSerializer` interface.
@@ -285,11 +291,59 @@ Instanced objects can contain their own instanced sub-objects. Nesting is handle
 }
 ```
 
+The same form is used in an array, a set or a map of instanced objects inside another instanced object. It is also used for an instanced object in a struct, on the DTA or inside an object. The struct can also be in an array, a set or a map.
+
+In this example, `HitEffects` is an array, `PassiveEffects` is a set, `ElementalEffects` is a map, and `FinisherSlot` is a struct. `SG_STRUCT_TYPE` is the name of the struct type:
+
+```json
+{
+  "data": {
+    "WeaponBehavior": {
+      "SG_INST_OBJ_CLASS": "/Script/MyGame.UComboWeaponBehavior",
+      "HitEffects": [
+        {
+          "SG_INST_OBJ_CLASS": "/Script/MyGame.USlashEffect",
+          "ParticleScale": 1.5
+        },
+        "None"
+      ],
+      "PassiveEffects": [
+        {
+          "SG_INST_OBJ_CLASS": "/Script/MyGame.UGlowEffect",
+          "Brightness": 2.0
+        }
+      ],
+      "ElementalEffects": {
+        "Fire": {
+          "SG_INST_OBJ_CLASS": "/Script/MyGame.UBurnEffect",
+          "Duration": 5.0
+        }
+      },
+      "FinisherSlot": {
+        "effect": {
+          "SG_INST_OBJ_CLASS": "/Script/MyGame.USlashEffect",
+          "ParticleScale": 3.0
+        },
+        "SG_STRUCT_TYPE": "WeaponEffectSlot"
+      }
+    }
+  }
+}
+```
+
+An empty entry in these places is the text `None`, not `null`.
+
+An instanced object in an `FInstancedStruct` or a `TOptional` is not saved. The file has only its path.
+
+> **Version 1.4.0 or older:** With an instanced object in one of these places, the editor and the cook crash each time they load the file. Use instanced objects only directly on the DTA (also in an array, a set or a map), or one at a time inside another instanced object. Do not use them in structs.
+>
+> Search your files for `_ClassName` and `/Engine/Transient`. A file with `_ClassName` loads after you update the plugin, and the next save writes the new form. A value with `/Engine/Transient` was never saved, so you must set it again.
+
 ### Excluded Properties
 
 The following properties are excluded from instanced object serialization (same rules as the parent DTA):
-- Base metadata properties (`DynamicTextAssetId`, `UserFacingId`, `Version`)
-- Properties flagged as `CPF_Deprecated`
+- Base metadata properties (`DynamicTextAssetId`, `UserFacingId`, `Version`, `AssetBundleExtenderOverride`)
+- Properties flagged as `CPF_Deprecated` or `CPF_Transient`
 
 The `ShouldSerializeProperty` filter on `FSGDynamicTextAssetSerializerBase` controls this behavior and can be overridden by custom serializers.
 

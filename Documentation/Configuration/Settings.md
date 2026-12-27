@@ -11,7 +11,7 @@ A `UDataAsset` containing runtime configuration for the plugin. Using a Data Ass
 1. In the Content Browser, right click > Miscellaneous > Data Asset.
 2. Select `SGDynamicTextAssetSettingsAsset` as the class.
 3. Configure the properties and save.
-4. Assign it in Project Settings > Game > SG Dynamic Text Assets.
+4. Assign it in Project Settings > Start Games > SG Dynamic Text Assets.
 
 ### Properties
 
@@ -23,7 +23,7 @@ A `UDataAsset` containing runtime configuration for the plugin. Using a Data Ass
 | `ServerCacheFilename` | `FString` | `"SGDynamicTextAssetServerCache"` | SaveGame slot name for the server cache                                                          |
 | `AssetBundleExtenderOverrides` | `TSet<FSGAssetBundleExtenderMapping>` | Empty | Per-format [asset bundle extender](../Serialization/AssetBundleExtenders.md) overrides. Each mapping ties a serializer format bitmask to an extender class via `FSGDTAClassId`. |
 
-> **Note:** Cooking settings (`DefaultCompressionMethod`, `CustomCompressionName`, `bStripUserFacingIdFromCookedManifest`, `bCleanCookedDirectoryBeforeCook`, `bDeleteCookedAssetsAfterPackaging`) have been moved to `USGDynamicTextAssetSettings` (Project Settings > Game > SG Dynamic Text Assets) for INI backing. See the Cooking Settings section below.
+> **Note:** Cooking settings (`DefaultCompressionMethod`, `CustomCompressionName`, `bStripUserFacingIdFromCookedManifest`, `bCleanCookedDirectoryBeforeCook`, `bDeleteCookedAssetsAfterPackaging`) have been moved to `USGDynamicTextAssetSettings` (Project Settings > Start Games > SG Dynamic Text Assets) for INI backing. See the Cooking Settings section below.
 
 ### Compression Methods
 
@@ -47,7 +47,7 @@ FName CustomCompressionName = NAME_None;
 
 ## USGDynamicTextAssetSettings
 
-A `UDeveloperSettings` subclass (`Config = "Game"`) that appears in Project Settings > Game > SG Dynamic Text Assets. It holds a soft reference to the `USGDynamicTextAssetSettingsAsset` and all cooking/packaging settings. Because cooking settings are `Config` properties on this class, they serialize to `DefaultGame.ini` and can be overridden per-platform or via INI without the editor.
+A `UDeveloperSettings` subclass (`Config = "Game"`) that appears in Project Settings > Start Games > SG Dynamic Text Assets. It holds a soft reference to the `USGDynamicTextAssetSettingsAsset` and all cooking/packaging settings. Because cooking settings are `Config` properties on this class, they serialize to `DefaultGame.ini` and can be overridden per-platform or via INI without the editor.
 
 ### Cooking Settings
 
@@ -78,23 +78,25 @@ if (asset)
 
 ## USGDynamicTextAssetEditorSettings
 
-A separate `UDeveloperSettings` for editor specific configuration. Accessible in Project Settings > Plugins > SG Dynamic Text Assets Editor.
+A separate `UDeveloperSettings` for editor specific configuration. Accessible in Editor Preferences > Start Games > SGDynamic Text Asset Editor Settings.
 
 ### Properties
 
 | Property | Type | Default | Description |
 |----------|------|---------|-------------|
+| `CacheRootFolderPath` | `FString` | `"SGDynamicTextAssets"` | Root folder for the plugin's cache files, relative to `Saved/` |
 | `bScanEngineContent` | `bool` | `false` | Whether to scan Engine content when finding references |
 | `bScanPluginContent` | `bool` | `true` | Whether to scan Plugin content when finding references |
-| `ReferenceCacheFolderPath` | `FString` | `"SGDynamicTextAssets/ReferenceCache"` | Folder for reference cache files |
+| `ReferenceCacheFolderPath` | `FString` | `"ReferenceCache"` | Folder for reference cache files, relative to `Saved/<CacheRootFolderPath>/` |
+| `bShowAssetBundleIcons` | `bool` | `true` | Shows or hides the asset bundle icon next to soft references, and containers of soft references, that have the `AssetBundles` metadata in the details panel of the DTA editor. Close and reopen an open DTA to see the change. |
 
-These settings affect the Reference Viewer's scanning behavior. Enabling Engine content scanning increases scan time but finds references in engine level assets.
+`bScanEngineContent` and `bScanPluginContent` affect the Reference Viewer's scanning behavior. Enabling Engine content scanning increases scan time but finds references in engine level assets.
 
 ```cpp
 USGDynamicTextAssetEditorSettings* editorSettings = USGDynamicTextAssetEditorSettings::Get();
 ```
 
-See [Reference Viewer](../Editor/ReferenceViewer.md) for how these settings affect scanning.
+See [Reference Viewer](../Editor/ReferenceViewer.md) for how `bScanEngineContent` and `bScanPluginContent` affect scanning.
 
 ## Build and Packaging Settings
 

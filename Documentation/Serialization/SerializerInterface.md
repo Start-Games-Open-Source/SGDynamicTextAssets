@@ -104,22 +104,24 @@ Abstract base class defined in `SGDTASerializerBase.h`. Provides the "JSON inter
 |--------|-----------------|-------------|
 | `SerializePropertyToValue` | Calls `FJsonObjectConverter::UPropertyToJsonValue` | Provide custom property-to-value conversion |
 | `DeserializeValueToProperty` | Calls `FJsonObjectConverter::JsonValueToUProperty` | Provide custom value-to-property conversion |
-| `ShouldSerializeProperty` | Excludes metadata properties and `CPF_Deprecated` properties | Add format-specific or class-specific filtering |
+| `DeserializeValueToOwnedProperty` | Loads instanced objects in containers and structs. Calls `DeserializeValueToProperty` for all other properties | Provide custom conversion for properties that hold instanced objects |
+| `ShouldSerializeProperty` | Excludes metadata properties, `CPF_Deprecated` properties and `CPF_Transient` properties | Add format-specific or class-specific filtering |
 
 ### JSON Intermediate Approach
 
 The JSON intermediate approach is the recommended pattern for new serializers. Rather than converting directly between UE properties and the target format, serializers:
 
 1. **Serialization:** Convert each UPROPERTY to a `FJsonValue` via `SerializePropertyToValue()`, then transform the `FJsonValue` tree into the target format (XML elements, YAML nodes, etc.)
-2. **Deserialization:** Parse the target format into a `FJsonValue` tree, then convert each `FJsonValue` back to a UPROPERTY via `DeserializeValueToProperty()`
+2. **Deserialization:** Parse the target format into a `FJsonValue` tree, then convert each `FJsonValue` back to a UPROPERTY via `DeserializeValueToOwnedProperty()`, with the provider object as the owner
 
 This approach reuses Unreal's `FJsonObjectConverter` for the complex property reflection logic, while each serializer only needs to implement the format-specific bridge.
 
 ### Property Filtering
 
 `ShouldSerializeProperty()` excludes:
-- **Metadata properties:** `DynamicTextAssetId`, `Version`, `UserFacingId` (stored in the metadata block, not the data block)
+- **Metadata properties:** `DynamicTextAssetId`, `Version`, `UserFacingId`, `AssetBundleExtenderOverride` (stored in the metadata block, not the data block)
 - **Deprecated properties:** Properties flagged with `CPF_Deprecated` are excluded from both serialization and deserialization. If an existing file contains a value for a now-deprecated property, it is silently ignored when loading.
+- **Transient properties:** Properties flagged with `CPF_Transient` are excluded from both serialization and deserialization.
 
 ## Registration Pattern
 
@@ -176,7 +178,7 @@ The JSON intermediate helpers handle all property reflection, so your serializer
 > You can refer to the already provided serializers as different examples of how to do this:
 > - JSON: `FSGDynamicTextAssetJsonSerializer` uses a normal serialization process.
 > - XML: `FSGDynamicTextAssetXmlSerializer` uses JSON as a router for the serialization process.
-> - YAML: `FSGDynamicTextAssetYamlSerializer` uses JSON as a router to a third party plugin([fkYAML](https://github.com/Start-Games/fkYAML)) for serialization logic to then process.
+> - YAML: `FSGDynamicTextAssetYamlSerializer` uses JSON as a router to a third party plugin([fkYAML](https://github.com/Start-Games-Open-Source/fkYAML)) for serialization logic to then process.
 
 ### Overriding a Built-In Serializer
 
@@ -217,6 +219,6 @@ void FMyCustomSerializerModule::ShutdownModule()
 
 ### Future: Direct Property Converters
 
-The `FSGDynamicTextAssetSerializerBase` architecture supports an optional future extensibility point: overriding `SerializePropertyToValue` and `DeserializeValueToProperty` to convert properties directly to the target format (e.g., directly to XML nodes or YAML nodes) without going through the `FJsonValue` intermediate. This is not required for correctness. The JSON intermediate approach works well for all current formats, but this extensibility point may be useful for performance-sensitive scenarios or formats where the `FJsonValue` round-trip introduces unwanted overhead.
+The `FSGDynamicTextAssetSerializerBase` architecture supports an optional future extensibility point: overriding `SerializePropertyToValue`, `DeserializeValueToProperty` and `DeserializeValueToOwnedProperty` to convert properties directly to the target format (e.g., directly to XML nodes or YAML nodes) without going through the `FJsonValue` intermediate. This is not required for correctness. The JSON intermediate approach works well for all current formats, but this extensibility point may be useful for performance-sensitive scenarios or formats where the `FJsonValue` round-trip introduces unwanted overhead.
 
 [Back to Table of Contents](../TableOfContents.md)

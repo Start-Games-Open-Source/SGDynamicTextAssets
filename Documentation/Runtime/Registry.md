@@ -217,7 +217,7 @@ void LoadCookedManifests();
 static FString GetRootClassManifestFilePath(const UClass* RootClass);
 ```
 
-`SyncManifests()` is called during `Initialize()` in editor builds. It walks all descendants of each registered root class via reflection, assigns type IDs to new classes, and saves the manifest if it changed. It is editor-only and returns without changing registry state in cooked builds. In packaged builds, `LoadCookedManifests()` loads pre-baked manifests from the `_TypeManifests/` cooked directory instead.
+`SyncManifests()` is called during `Initialize()` in editor builds. It walks all descendants of each registered root class via reflection, assigns type IDs to new classes, and saves the manifest if it changed. Only an editor session saves it, and a manifest file that cannot be used is never overwritten: see [When Manifests Are Saved](../Advanced/TypeManifestSystem.md#when-manifests-are-saved). It is editor-only and returns without changing registry state in cooked builds. In packaged builds, `LoadCookedManifests()` loads pre-baked manifests from the `_TypeManifests/` cooked directory instead.
 
 See [Type Manifest System](../Advanced/TypeManifestSystem.md) for full details.
 

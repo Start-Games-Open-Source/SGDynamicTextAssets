@@ -18,7 +18,8 @@
  *
  * Instead of writing a root-level "sgdtAssetBundles" block, this extender
  * wraps each bundled property's value with an object containing the original
- * value and an "assetBundles" array listing the bundle names.
+ * value and an "assetBundles" array listing the bundle names. On a load, the
+ * serializer gets the text with the plain values again.
  *
  * Example JSON output:
  *   "data": {
@@ -98,45 +99,4 @@ private:
 	 */
 	static FClassPropertyBundlesMap BuildPropertyToBundlesMap(
 		const FSGDynamicTextAssetBundleData& BundleData);
-
-	/**
-	 * Determines the root class name by matching class entries in the bundle map
-	 * against top-level fields in the data JSON object.
-	 *
-	 * @param DataObject The top-level data JSON object
-	 * @param ClassPropertyBundles The two-level bundle map
-	 * @return The class name whose properties best match the top-level data fields
-	 */
-	static FString DetermineRootClassName(
-		const TSharedPtr<FJsonObject>& DataObject,
-		const FClassPropertyBundlesMap& ClassPropertyBundles);
-
-	/**
-	 * Recursively wraps bundled properties in a JSON object with inline bundle metadata.
-	 * Detects SG_INST_OBJ_CLASS, SG_STRUCT_TYPE, and SG_INST_STRUCT_TYPE markers
-	 * to recurse into nested objects with the correct class context.
-	 *
-	 * @param JsonObject The JSON object to process
-	 * @param ClassName The class context for looking up bundle entries
-	 * @param ClassPropertyBundles The two-level bundle map
-	 */
-	static void WrapBundledPropertiesRecursive(
-		const TSharedPtr<FJsonObject>& JsonObject,
-		const FString& ClassName,
-		const FClassPropertyBundlesMap& ClassPropertyBundles);
-
-	/**
-	 * Recursively extracts bundle data from a JSON object containing inline bundle metadata.
-	 * Detects wrapped properties (objects with "value" + "assetBundles") and type markers
-	 * to recurse into nested objects.
-	 *
-	 * @param JsonObject The JSON object to scan
-	 * @param ClassName The class context for qualifying extracted property names
-	 * @param OutBundleData The bundle data to populate
-	 */
-	static void ExtractBundlesFromJsonObjectRecursive(
-		const TSharedPtr<FJsonObject>& JsonObject,
-		const FString& ClassName,
-		FSGDynamicTextAssetBundleData& OutBundleData);
-
 };

@@ -44,6 +44,21 @@ public:
 };
 
 /**
+ * Derived instanced UObject with a soft reference.
+ * Used to verify that the property walkers reach soft references inside instanced map values.
+ */
+UCLASS(NotBlueprintable, NotBlueprintType, MinimalAPI, Hidden, EditInlineNew, ClassGroup = "Start Games")
+class USGDTATestInstancedWithSoftRef : public USGDTATestInstancedBase
+{
+	GENERATED_BODY()
+public:
+
+	/** Soft reference inside an instanced object. */
+	UPROPERTY()
+	TSoftObjectPtr<UObject> SoftRef;
+};
+
+/**
  * Instanced UObject that contains a hard reference.
  * Used to verify recursive validation detects hard refs inside instanced objects.
  */
@@ -89,6 +104,61 @@ struct FTestInstancedStructDerived : public FTestInstancedStructBase
 };
 
 /**
+ * Struct with one instanced object.
+ * Used to verify that instanced objects in structs are saved and loaded.
+ */
+USTRUCT()
+struct FTestInstancedObjectHolder
+{
+	GENERATED_BODY()
+
+	/** Instanced object inside a struct. */
+	UPROPERTY(Instanced)
+	TObjectPtr<USGDTATestInstancedBase> StructInstanced = nullptr;
+};
+
+/**
+ * Derived instanced UObject whose class has DefaultToInstanced.
+ * A property of this type is instanced without the keyword Instanced.
+ */
+UCLASS(NotBlueprintable, NotBlueprintType, MinimalAPI, Hidden, EditInlineNew, DefaultToInstanced, ClassGroup = "Start Games")
+class USGDTATestInstancedByDefault : public USGDTATestInstancedBase
+{
+	GENERATED_BODY()
+};
+
+/**
+ * Derived instanced UObject that holds more instanced objects: in an array, a set, a map and a struct.
+ * The type of its members is the base class, never this class.
+ */
+UCLASS(NotBlueprintable, NotBlueprintType, MinimalAPI, Hidden, EditInlineNew, ClassGroup = "Start Games")
+class USGDTATestInstancedNested : public USGDTATestInstancedBase
+{
+	GENERATED_BODY()
+public:
+
+	/** Array of instanced objects inside an instanced object. */
+	UPROPERTY(Instanced)
+	TArray<TObjectPtr<USGDTATestInstancedBase>> NestedArray;
+
+	/** Set of instanced objects inside an instanced object. */
+	UPROPERTY(Instanced)
+	TSet<TObjectPtr<USGDTATestInstancedBase>> NestedSet;
+
+	/** Map with instanced object values inside an instanced object. */
+	UPROPERTY(Instanced)
+	TMap<FString, TObjectPtr<USGDTATestInstancedBase>> NestedMap;
+
+	/** Struct with an instanced object inside an instanced object. */
+	UPROPERTY()
+	FTestInstancedObjectHolder NestedStruct;
+
+	/** Array that is instanced only because the class of its objects has DefaultToInstanced. */
+	UPROPERTY()
+	TArray<TObjectPtr<USGDTATestInstancedByDefault>> DefaultInstancedArray;
+};
+
+/**
  * DTA subclass that owns instanced object properties.
  * Tests that properly configured instanced objects (EditInlineNew, no nested hard refs)
  * are allowed by the validation system.
@@ -114,6 +184,10 @@ public:
 	/** Map with instanced sub-object values (string keys). */
 	UPROPERTY(Instanced)
 	TMap<FString, TObjectPtr<USGDTATestInstancedBase>> InstancedMap;
+
+	/** Array of structs that each hold an instanced sub-object. */
+	UPROPERTY()
+	TArray<FTestInstancedObjectHolder> HolderArray;
 
 	/** Plain string property to verify mixed property types serialize correctly. */
 	UPROPERTY()

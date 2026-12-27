@@ -89,9 +89,11 @@ public:
 	/**
 	 * Saves all dirty manifests to the given directory.
 	 * Each manifest is written as DTA_{FrameworkKey}_Extenders.dta.json.
+	 * Only an editor session writes files. An unusable manifest is skipped, so its file keeps its content.
 	 *
 	 * @param Directory Absolute path to write manifest files
-	 * @return True if all saves succeeded
+	 * @return True if every dirty manifest was saved
+	 * @see FSGDTAManifestSavePolicy::CanSaveManifests
 	 */
 	bool SaveAllManifests(const FString& Directory) const;
 
@@ -108,6 +110,7 @@ public:
 	 * Saves all managed manifests as binary files to the given directory.
 	 * Each manifest is written as DTA_{FrameworkKey}_Extenders.dta.bin.
 	 * Unlike SaveAllManifests, this always writes every manifest regardless of dirty state.
+	 * An unusable manifest gets no binary: it logs an Error that names its file, and the result is false.
 	 *
 	 * @param CookedDirectory Absolute path to write binary manifest files
 	 * @return True if all saves succeeded

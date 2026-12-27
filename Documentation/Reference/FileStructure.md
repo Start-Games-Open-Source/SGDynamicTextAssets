@@ -80,6 +80,12 @@ SGDynamicTextAssets/
           SGDTABinarySerializer.cpp
           SGDTAXmlSerializer.cpp
           SGDTAYamlSerializer.cpp
+          SGDTANumberText.h
+          SGDTANumberText.cpp
+          SGDTAXmlText.h
+          SGDTAXmlText.cpp
+          SGDTAYamlText.h
+          SGDTAYamlText.cpp
           SGDTASerializerMetadata.cpp
           SGBinaryDynamicTextAssetHeader.cpp
         Server/

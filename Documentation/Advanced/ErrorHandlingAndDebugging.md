@@ -100,6 +100,9 @@ Verbose mode logs cache hits, async pipeline steps, and serializer routing decis
 | `Provider UObject(...) does not implement ISGDynamicTextAssetProvider` | Attempted to cache an object that doesn't implement the interface |
 | `Provider(...) has INVALID id` | Attempted to cache an object with an uninitialized GUID |
 | `DynamicTextAssetClass was nullptr and could not be resolved from file` | Class couldn't be determined from file metadata or TypeId |
+| `Async load failed to read FilePath(...)` | The file of an async load could not be read or decompressed; the callback receives an empty provider and `false` |
+| `Async load failed: Could not find file for Id(...)` | No file matches the ID; the callback receives an empty provider and `false`, also when the subsystem is gone |
+| `Could not resolve proper class to spawn for file '...'` | An async load got no class, and the file's TypeId and class name lead to no loaded class; the callback receives an empty provider and `false` |
 
 ### Warnings
 
@@ -145,7 +148,7 @@ bool bLoading = Subsystem->IsAsyncLoadInProgress();
 int32 Pending = Subsystem->GetPendingAsyncLoadCount();
 ```
 
-A by-Id class-resolution failure decrements the pending count before its failure
+A class-resolution failure decrements the pending count before its failure
 callback. It does not leave a load permanently in progress. The internal loader also
 decrements before deserialization and caching, so use the callback to consume a
 specific result rather than treating a zero count as proof that caching has finished.
